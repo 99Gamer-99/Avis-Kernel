@@ -1,4 +1,11 @@
-# Avis Kernel
+# Avis-Kernel
+This is a new kernel and its not linux, its not windows but you can use .exe files and linux apps so what you call it "Avis"
+
+**Current status**
+
+Linux and Windows application support is a project goal. This build recognizes ELF and PE headers but cannot run applications yet.
+
+## İlk çekirdek derlemesi
 
 Goose ile yazılan bu ilk çekirdek x86-64 için statik bir Multiboot v1 ELF dosyası üretir. Açılışta kendi ELF başlığını kontrol eder, ilk görev için yığın ayırır, görevi seçer ve kesmeler kapalıyken işlemciyi beklemeye alır. Ekrana çıktı vermez.
 
