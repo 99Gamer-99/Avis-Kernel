@@ -10,7 +10,11 @@ header:
 
 .section .text.start,"ax"
 .code32
+/* Multiboot entry (not a C call): EAX = magic, EBX = physical info address.
+ * No return, no preserved registers or incoming stack. Disable interrupts,
+ * clear DF, install GDT and identity map, then enter 64-bit mode. */
 .global _start
+.type _start, @function
 _start:
     cli
     cld
@@ -41,25 +45,46 @@ _start:
     ljmp $8, $long_mode
 
 .code64
+/* Internal jump: EBP = magic. No return or preserved registers.
+ * Save EBX to boot_info, install aligned RSP, call kernel_entry(EDI=magic). */
 long_mode:
     mov $stack_top, %esp
     mov %ebp, %edi
+    mov %ebx, %esi
+    mov %rsi, boot_info(%rip)
     xor %ebp, %ebp
     call kernel_entry
     /* Keep the Goose return value in EAX for the boot test. */
 idle:
     hlt
     jmp idle
+.size _start, .-_start
+
+/* SysV: EDI = error code, no return. No preservation required.
+ * Entry RSP%16=8, no stack access. Disable interrupts and halt with EAX. */
+.globl stop_boot
+.type stop_boot, @function
+stop_boot:
+    cli
+    mov %edi, %eax
+    jmp idle
+.size stop_boot, .-stop_boot
 
 .section .data
 .balign 8
 gdt:
     .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff
+    .quad 0x00cff2000000ffff, 0x00affa000000ffff
+.globl tss_desc
+tss_desc: .quad 0x0000890000000067, 0
 gdt_ptr:
     .word gdt_ptr - gdt - 1
     .long gdt
 
 .section .bss
+.globl boot_info, pd, pml4
+.balign 8
+boot_info: .quad 0
 .balign 4096
 pml4: .skip 4096
 pdpt: .skip 4096

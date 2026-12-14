@@ -1,4 +1,5 @@
-import kernel;
+import src.boot;
+import src.pages;
 
 fn test_arena() {
     var a = Arena { capacity: 32, .. };
@@ -12,7 +13,7 @@ fn test_arena() {
 }
 
 fn test_queue() {
-    var pool: u8[4096] = [0; 4096];
+    var pool: u8[SLOT_COUNT * STACK_BYTES] = [0; SLOT_COUNT * STACK_BYTES];
     var a = Arena { capacity: pool.len, .. };
     var s = Scheduler { .. };
     assert(select_next(s) == -1);
@@ -22,12 +23,18 @@ fn test_queue() {
     for i in SLOT_COUNT {
         assert(add_task(s, a, pool) == i);
         assert(s.tops[i] == (i + 1) * STACK_BYTES);
-        assert(pool[i * STACK_BYTES] == 0xa5);
+        let base = i * STACK_BYTES;
+        assert(guard_ok(i, pool[base..base + STACK_BYTES]));
+        for j in GUARD_BYTES {
+            pool[base + j] = 0;
+            assert(!guard_ok(i, pool[base..base + STACK_BYTES]));
+            pool[base + j] = guard_byte(i);
+        }
     }
     assert(add_task(s, a, pool) == -1);
     assert(select_next(s) == -1);
     resume_queue(s);
-    for i in SLOT_COUNT { assert(select_next(s) == i); }
+    for i in 1000 { assert(select_next(s) == i % SLOT_COUNT); }
     assert(try_pause(s));
     assert(select_next(s) == SLOT_COUNT - 1);
     resume_queue(s);
@@ -36,19 +43,21 @@ fn test_queue() {
 
 fn test_formats_and_boot() {
     var data: u8[512] = [0; 512];
-    var pool: u8[1024] = [0; 1024];
+    var pool: u8[TASK_COUNT * STACK_BYTES] = [0; TASK_COUNT * STACK_BYTES];
     assert(avis_format(data[0..0]) == UNKNOWN);
-    assert(avis_boot(0, data, pool) == 1);
-    assert(avis_boot(MULTIBOOT_MAGIC, data, pool) == 2);
+    assert(prepare_boot(0, data, pool) == 1);
+    assert(prepare_boot(MULTIBOOT_MAGIC, data, pool) == 2);
     data[0] = 0x7f; data[1] = 'E'; data[2] = 'L'; data[3] = 'F';
     data[4] = 1; data[5] = 1; data[6] = 1; data[40] = 52;
     assert(avis_format(data[0..52]) == ELF);
     data[4] = 2; data[52] = 64;
     for n in 64 { assert(avis_format(data[0..n]) == UNKNOWN); }
     assert(avis_format(data[0..64]) == ELF);
-    assert(avis_boot(MULTIBOOT_MAGIC, data, pool[0..1023]) == 4);
-    assert(avis_boot(MULTIBOOT_MAGIC, data, pool) == BOOT_OK);
-    assert(pool[0] == 0xa5 && queue.current == 0 && arena.used == 1024);
+    assert(prepare_boot(MULTIBOOT_MAGIC, data, pool[0..pool.len - 1]) == 4);
+    assert(prepare_boot(MULTIBOOT_MAGIC, data, pool) == 0);
+    assert(pool[0] == 0xa5 && queue.current == 0 && arena.used == TASK_COUNT * STACK_BYTES);
+    assert(guard_ok(1, pool[STACK_BYTES..pool.len]));
+    assert(!guard_ok(0, pool[STACK_BYTES..pool.len]));
     data[5] = 2;
     assert(avis_format(data) == UNKNOWN);
 
@@ -60,7 +69,7 @@ fn test_formats_and_boot() {
     assert(avis_format(data[0..504]) == PE);
     data[281] = 2;
     assert(avis_format(data) == PE);
-    assert(avis_boot(MULTIBOOT_MAGIC, data, pool) == 5);
+    assert(prepare_boot(MULTIBOOT_MAGIC, data, pool) == 5);
     data[259] = 1;
     assert(avis_format(data) == UNKNOWN);
     data[259] = 0;
@@ -68,9 +77,24 @@ fn test_formats_and_boot() {
     assert(avis_format(data) == UNKNOWN);
 }
 
+fn test_pages() {
+    var cells: u8[517] = [0; 517];
+    mark_pages(cells, 0x1fffff, 0x204fff, true);
+    mark_pages(cells, 0x201ffe, 0x202001, false);
+    assert(cells[511] == 0 && cells[512] == 1 && cells[513] == 0);
+    assert(cells[514] == 0 && cells[515] == 1 && cells[516] == 0);
+    assert(exercise_pages(cells) == 2);
+    assert(!give_page(cells, -4096) && !give_page(cells, 0x201000));
+    assert(!low_range(0x9fbff, 2, 0x120000));
+    assert(!low_range(0x100000, 1, 0x120000));
+    assert(low_range(0x1ff000, 4096, 0x120000));
+    assert(!low_range(0x1ff000, 4097, 0x120000));
+}
+
 fn main() {
+    test_pages();
     test_arena();
     test_queue();
     test_formats_and_boot();
-    print("Avis: arena, scheduler, ELF/PE and boot checks passed");
+    print("Avis: pages, arena, scheduler, ELF/PE and boot checks passed");
 }

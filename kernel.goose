@@ -1,33 +1,105 @@
-import src.memory;
-import src.scheduler;
-import src.format.elf;
-import src.format.pe;
+import src.boot;
+import src.serial;
+import src.interrupts;
+import src.pages;
 
-let UNKNOWN = 0;
-let ELF = 1;
-let PE = 2;
-let MULTIBOOT_MAGIC = 0x2badb002;
-let BOOT_OK = 0x41564953;  // AVIS in the halted CPU's result register
+// Each task has a Goose continuation as well as its own CPU stack.
+var counts: i64[TASK_COUNT];
+var saved_sp: u64[TASK_COUNT];
+var tasks: task[TASK_COUNT] = [task { 0 }, task { 1 }];
 
-var arena: Arena;
-var queue: Scheduler;
+extern fn context_init(stack: u8[:], slot: i64, saved: u64&, boot: u64&) -> u64;
 
-fn avis_format(data: const u8[:]) -> u32 {
-    if is_elf(data) { return ELF; }
-    if is_pe(data) { return PE; }
-    return UNKNOWN;
+export fn avis_boot(magic: u32, image: const u8[:], pool: u8[:],
+                    boot_sp: u64&, first_sp: u64&) -> u32 {
+    serial_init();
+    let status = prepare_boot(magic, image, pool);
+    if status != 0 { return status; }
+    serial_text("AVIS\n");
+    for slot in TASK_COUNT {
+        let top = queue.tops[slot];
+        let stack = pool[top - STACK_BYTES..top];
+        saved_sp[slot] = context_init(stack, slot, saved_sp[slot], boot_sp);
+    }
+    first_sp = saved_sp[queue.current];
+    return 0;
 }
 
-export fn avis_boot(magic: u32, image: const u8[:], pool: u8[:]) -> u32 {
-    if magic != MULTIBOOT_MAGIC { return 1; }
-    let kind = avis_format(image);
-    if kind == PE { return 5; }  // Recognized, but cannot boot as this ELF.
-    if kind != ELF { return 2; }
-    arena = Arena { capacity: pool.len, .. };
-    queue = Scheduler { .. };
-    if !try_pause(queue) { return 3; }
-    let idle = add_task(queue, arena, pool);
-    resume_queue(queue);
-    if idle < 0 || select_next(queue) != idle { return 4; }
+fn write_count(slot: i64, counter: i64) {
+    serial_write(('A' + slot) as u8);
+    serial_write('=');
+    serial_write(('0' + counter) as u8);
+}
+
+// Suspend inside the loop. Neither the local count nor the peer snapshot
+// is reconstructed from the scheduler when this task runs again.
+coro fn task(slot: i64) -> i64 yield i64 resume i64 {
+    var counter = 0;
+    loop {
+        counter += 1;
+        write_count(slot, counter);
+        serial_write(10);
+        if counter == ROUNDS { return counter; }
+
+        let before = counts[1 - slot];
+        let restored = yield counter;
+        if restored != counter || counts[1 - slot] != before + 1 { return -1; }
+    }
+}
+
+// Resume only on the owning stack. Leave the export before switching RSP.
+export fn avis_step(slot: i64, counter: i64&, boot_sp: u64, stack: const u8[:]) -> u64 {
+    if slot < 0 || slot >= TASK_COUNT || slot != queue.current { return boot_sp; }
+    if !guard_ok(slot, stack) || counter != counts[slot] || counter >= ROUNDS {
+        return boot_sp;
+    }
+    let value, suspended = resume(tasks[slot], counter);
+    let observed = if suspended { value } else { result(tasks[slot]) };
+    if observed != counter + 1 || suspended != (observed < ROUNDS) { return boot_sp; }
+    counter = observed;
+    counts[slot] = counter;
+    if counts[0] == ROUNDS && counts[1] == ROUNDS { return boot_sp; }
+    let next = select_next(queue);
+    if next < 0 || next >= TASK_COUNT { return boot_sp; }
+    return saved_sp[next];
+}
+
+export fn avis_finish(pool: const u8[:]) -> u32 {
+    for slot in TASK_COUNT {
+        let top = queue.tops[slot];
+        if !guard_ok(slot, pool[top - STACK_BYTES..top]) {
+            serial_text("CANARY FAIL ");
+            serial_write(('A' + slot) as u8);
+            serial_write(10);
+            return 6;
+        }
+    }
+    if counts[0] != ROUNDS || counts[1] != ROUNDS { return 7; }
+    serial_text("FINAL ");
+    write_count(0, counts[0]);
+    serial_write(' ');
+    write_count(1, counts[1]);
+    serial_text(" CANARY OK\n");
     return BOOT_OK;
+}
+
+export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]) -> u32 {
+    if !map_pages(low, info, kernel_end as i64, states) {
+        report("INVALID MAP\n");
+        return 0xe301;
+    }
+    let count = exercise_pages(states);
+    if count < 0 {
+        report("INVALID PAGE\n");
+        return 0xe302;
+    }
+    report("PAGES ");
+    var divisor = 100000;
+    while divisor > count { divisor /= 10; }
+    while divisor > 0 {
+        serial_write(('0' + (count / divisor) % 10) as u8);
+        divisor /= 10;
+    }
+    report(" EXHAUST REUSE OK\n");
+    return 0;
 }

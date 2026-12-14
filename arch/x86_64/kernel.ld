@@ -9,11 +9,12 @@ SECTIONS {
     . = image_start + SIZEOF_HEADERS;
     .multiboot : { KEEP(*(.multiboot)) } :text
     .text : { *(.text.start) *(.text .text.*) } :text
-    .rodata : { *(.rodata .rodata.*) } :text
-    .data ALIGN(4096) : { *(.data .data.*) } :data
+    .rodata ALIGN(4096) : { ro_start = .; *(.rodata .rodata.*) } :text
+    .data ALIGN(4096) : { rw_start = .; *(.data .data.*) } :data
     load_end = .;
     .bss ALIGN(4096) (NOLOAD) : { *(.bss .bss.*) *(COMMON) } :data
     bss_end = .;
     ASSERT(bss_end <= 0x200000, "kernel exceeds the initial identity map")
+    ASSERT(DEFINED(user_end) ? user_end - user_code <= 4096 : 1, "user code exceeds one page")
     /DISCARD/ : { *(.comment .eh_frame .note.*) }
 }

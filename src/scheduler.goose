@@ -1,5 +1,18 @@
 let SLOT_COUNT = 4;
-let STACK_BYTES = 1024;
+let STACK_BYTES = 8192;
+let GUARD_BYTES = 8;
+
+fn guard_byte(slot: i64) -> u8 {
+    return (0xa5 + slot) as u8;
+}
+
+fn guard_ok(slot: i64, stack: const u8[:]) -> bool {
+    if stack.len != STACK_BYTES { return false; }
+    for i in GUARD_BYTES {
+        if stack[i] != guard_byte(slot) { return false; }
+    }
+    return true;
+}
 
 // A zero stack top marks an empty slot. Only the boot CPU runs at this stage.
 struct Scheduler {
@@ -25,8 +38,8 @@ fn add_task(s: Scheduler&, a: Arena&, pool: u8[:]) -> i64 {
         if s.tops[slot] != 0 { continue; }
         let base = reserve(a, STACK_BYTES);
         if base < 0 { return -1; }
-        // A marker at the low end of the downward-growing stack.
-        pool[base] = 0xa5;
+        // The stack grows down towards its guard.
+        for i in GUARD_BYTES { pool[base + i] = guard_byte(slot); }
         s.tops[slot] = base + STACK_BYTES;
         return slot;
     }

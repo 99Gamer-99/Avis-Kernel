@@ -4,14 +4,23 @@
 #error "Avis requires single-threaded Goose with no dynamic data stacks"
 #endif
 
-static GS_NORETURN void stop_boot(uint32_t code) {
-    __asm__ volatile ("cli; 1: hlt; jmp 1b" : : "a"(code));
-    __builtin_unreachable();
-}
+extern GS_NORETURN void stop_boot(uint32_t code);
 
 void gs_panic(const char *message) {
     (void)message;
     stop_boot(0xbad1);
+}
+
+/* Invalid slice bounds or coroutine state. */
+void gs_abort(int err, const char *file, int line) {
+    (void)err; (void)file; (void)line;
+    stop_boot(0xbad4);
+}
+
+/* Generated result(frame) calls this if the task is still suspended. */
+void gs_abort_msg(const uint8_t *msg, int64_t len, const char *file, int line) {
+    (void)msg; (void)len; (void)file; (void)line;
+    stop_boot(0xbad7);
 }
 
 void gs_idxfail(int64_t index, int64_t length, const char *file, int line) {
