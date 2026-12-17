@@ -79,4 +79,4 @@ check(flags == 0x10000 and header == start + pos, "Bad Multiboot address fields"
 check(start == rx[3] and target == entry, "Multiboot and ELF entry mismatch")
 check(end == rw[3] + rw[5] and bss == rw[3] + rw[6] <= 0x200000, "Bad BSS range")
 check(not subprocess.check_output(["nm", "-u", path]), "Unresolved symbols")
-print(f"ELF64, Multiboot v1, entry {entry:#x}, {len(image)} bytes, static link OK")
+print(f"ELF64, Multiboot v1, entry checked, {len(image)} bytes, static link OK")
