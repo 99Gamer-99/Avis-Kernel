@@ -4,10 +4,10 @@
 
 .bss
 .balign 16
-.Lstack_a: .skip 8192
-.Ltop_a:
-.Lstack_b: .skip 8192
-.Ltop_b:
+.set .Lstack_a, pool
+.set .Ltop_a, pool+8192
+.set .Lstack_b, pool+16384
+.set .Ltop_b, pool+24576
 .Lboot_sp: .quad 0
 .Lsp_a: .quad 0
 .Lsp_b: .quad 0
@@ -93,6 +93,9 @@ kernel_entry:
     checked_call serial_write
     mov $0x200000, %edi           /* unmapped: zero length must not dereference */
     xor %esi, %esi
+    checked_call serial_write_str
+    mov $-1, %rdi                /* End would wrap. Do not even read byte 0. */
+    mov $2, %esi
     checked_call serial_write_str
     lea .Lbytes(%rip), %rdi
     mov $4, %esi

@@ -7,8 +7,17 @@ let PAGE_LIMIT = 131072;
 let FREE_PAGE = 1;
 let IN_USE = 2;
 
+// Check before addition or multiplication, including an exact end at UINT64_MAX.
+fn valid_span(base: u64, size: u64) -> bool {
+    return size > 0 && size <= ~base;
+}
+
+fn fits_records(count: i64, width: i64) -> bool {
+    return count >= 0 && width > 0 && count <= 0x7fffffffffffffff / width;
+}
+
 fn low_range(addr: i64, length: i64, kernel_end: i64) -> bool {
-    if addr < LOW_START || length <= 0 || length > 0x200000 - addr { return false; }
+    if addr < LOW_START || addr >= 0x200000 || length <= 0 || length > 0x200000 - addr { return false; }
     return addr + length <= 0x9fc00 || addr >= kernel_end;
 }
 
@@ -30,6 +39,7 @@ fn valid_string(low: const u8[:], at: i64, kernel_end: i64) -> bool {
 }
 
 fn mark_pages(states: u8[:], begin: u64, end: u64, usable: bool) {
+    if states.len > PAGE_LIMIT || begin >= end { return; }
     let limit = states.len * PAGE;
     if begin >= limit as u64 { return; }
     let a = begin as i64;
@@ -44,6 +54,8 @@ fn mark_pages(states: u8[:], begin: u64, end: u64, usable: bool) {
     }
 }
 
+// Check up to three module extents against usable RAM before reserving them.
+var module_ram: bool[3];
 fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> bool {
     if low.len != 0x200000 - LOW_START || states.len != PAGE_LIMIT ||
        kernel_end < 0x100000 || kernel_end > 0x200000 || !low_range(info, 68, kernel_end) {
@@ -69,33 +81,47 @@ fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> boo
             let base = word64(low, pos+4);
             let size = word64(low, pos+12);
             let kind = word32(low, pos+20);
-            if kind == 0 || size == 0 || size > ~base { return false; }
+            if kind == 0 || !valid_span(base, size) { return false; }
             if (kind == 1) == (pass == 0) { mark_pages(states, base, base + size, kind == 1); }
             pos += bytes;
         }
     }
     // Low firmware, kernel, stacks, page tables, loader tables and strings.
-    for p in FIRST_PAGE { states[p] = 0; }
     if (flags & 8) != 0 {
         let count = word32(low, info+20);
         let mods = word32(low, info+24);
+        if !fits_records(count, 16) { return false; }
         if count > 0 && !low_range(mods, count*16, kernel_end) { return false; }
         for i in count {
             let at = mods + i*16;
             let base = word32(low, at);
             let stop = word32(low, at+4);
             let cmd = word32(low, at+8);
-            if base >= stop || base < kernel_end { return false; }
+            if i < module_ram.len && base >= kernel_end && stop > base && stop <= states.len*PAGE {
+                var ok = true;
+                var page = base / PAGE;
+                while page * PAGE < stop {
+                    if states[page] != FREE_PAGE { ok = false; break; }
+                    page += 1;
+                }
+                module_ram[i] = ok;
+            }
             if cmd != 0 && !valid_string(low, cmd, kernel_end) { return false; }
-            mark_pages(states, base as u64, stop as u64, false);
+            // A bogus end must not reserve the rest of RAM and starve the
+            // next module. Never dereference a descriptor that failed above.
+            if base >= kernel_end && stop <= 0x400000 {
+                mark_pages(states, base as u64, stop as u64, false);
+            }
         }
     }
+    for p in FIRST_PAGE { states[p] = 0; }
     return true;
 }
 
 var cursor: i64;
 
 fn take_page(states: u8[:]) -> i64 {
+    if cursor < 0 || states.len > PAGE_LIMIT { return 0; }
     while cursor < states.len {
         let p = cursor;
         cursor += 1;
@@ -108,7 +134,7 @@ fn take_page(states: u8[:]) -> i64 {
 }
 
 fn give_page(states: u8[:], addr: i64) -> bool {
-    if addr < FIRST_PAGE * PAGE || addr % PAGE != 0 { return false; }
+    if addr < FIRST_PAGE * PAGE || addr % PAGE != 0 || states.len > PAGE_LIMIT { return false; }
     let p = addr / PAGE;
     if p >= states.len || states[p] != IN_USE { return false; }
     states[p] = FREE_PAGE;

@@ -25,11 +25,55 @@ _start:
     mov %ax, %es
     mov %ax, %ss
 
-    /* Multiboot zeroes BSS, including the unused page table entries.
-     * Map the first 2 MiB to itself with one large page. */
+    /* Build the final low mapping before paging. Multiboot zeroes BSS.
+     * No kernel write+execute window, even during early C/Goose calls. */
+    mov %ebx, %esi
+    mov $0x80000001, %eax
+    cpuid
+    test $0x100000, %edx
+    jnz 1f
+    mov $0xe401, %eax
+0:  hlt
+    jmp 0b
+1:  mov %esi, %ebx
     movl $(pdpt + 3), pml4
     movl $(pd + 3), pdpt
-    movl $0x83, pd
+    movl $(kernel_pt + 3), pd
+    xor %ecx, %ecx
+.Lpage:
+    mov %ecx, %eax
+    shl $12, %eax
+    cmp $guard_start, %eax
+    jb .Lmapped
+    jbe .Lnext
+    cmp $stack_top, %eax
+    jb .Lmapped
+    cmp $guard_end, %eax
+    jae .Lmapped
+    mov %eax, %edx
+    sub $guard_start, %edx
+    and $0x3000, %edx
+    jz .Lnext
+    cmp $0x3000, %edx
+    je .Lnext
+.Lmapped:
+    or $1, %eax
+    cmp $image_start, %eax
+    jb .Lrw
+    cmp $ro_start, %eax
+    jb .Lpte
+    cmp $rw_start, %eax
+    jb .Lnx
+.Lrw:
+    or $2, %eax
+.Lnx:
+    movl $0x80000000, kernel_pt+4(,%ecx,8)
+.Lpte:
+    mov %eax, kernel_pt(,%ecx,8)
+.Lnext:
+    inc %ecx
+    cmp $512, %ecx
+    jb .Lpage
     mov %cr4, %eax
     or $0x20, %eax             /* PAE */
     mov %eax, %cr4
@@ -37,10 +81,10 @@ _start:
     mov %eax, %cr3
     mov $0xc0000080, %ecx     /* EFER */
     rdmsr
-    or $0x100, %eax            /* long mode */
+    or $0x900, %eax            /* long mode + NX */
     wrmsr
     mov %cr0, %eax
-    or $0x80000000, %eax       /* paging */
+    or $0x80010000, %eax       /* paging + supervisor WP */
     mov %eax, %cr0
     ljmp $8, $long_mode
 
@@ -53,6 +97,14 @@ long_mode:
     mov %ebx, %esi
     mov %rsi, boot_info(%rip)
     xor %ebp, %ebp
+    /* Per-boot variation only. RDTSC is not a cryptographic RNG. */
+    rdtsc
+    shl $32, %rdx
+    or %rdx, %rax
+    imul $0x45d9f3b, %rax, %rax
+    and $-256, %rax
+    or $0x100, %rax
+    mov %rax, __stack_chk_guard(%rip)
     call kernel_entry
     /* Keep the Goose return value in EAX for the boot test. */
 idle:
@@ -66,9 +118,19 @@ idle:
 .type stop_boot, @function
 stop_boot:
     cli
+    cld
     mov %edi, %eax
     jmp idle
 .size stop_boot, .-stop_boot
+
+/* GCC failure hook. No arguments or return, no registers preserved.
+ * Normal RSP%16=8. Do not log memory or use the compromised stack. */
+.globl __stack_chk_fail
+.type __stack_chk_fail,@function
+__stack_chk_fail:
+    mov $0xe501, %edi
+    jmp stop_boot
+.size __stack_chk_fail,.-__stack_chk_fail
 
 .section .data
 .balign 8
@@ -85,11 +147,34 @@ gdt_ptr:
 .globl boot_info, pd, pml4
 .balign 8
 boot_info: .quad 0
+.globl __stack_chk_guard
+__stack_chk_guard: .quad 0
 .balign 4096
 pml4: .skip 4096
 pdpt: .skip 4096
 pd:   .skip 4096
-stack_bottom: .skip 8192
-stack_top:
+.globl kernel_pt, guard_start, guard_end, pool, irq_stacks, user_stacks, emergency_top
+kernel_pt: .skip 4096
+
+/* Each slot has an absent page on each side, including the IST stack. */
+.macro protected_stack name
+    .skip 4096
+\name: .skip 8192
+    .skip 4096
+.endm
+guard_start:
+    .skip 4096
+stack_bottom: .skip 24576  /* Goose initializes global arrays here. */
+    .skip 4096
+    protected_stack pool
+    protected_stack pool_b
+    protected_stack irq_stacks
+    protected_stack irq_b
+    protected_stack user_stacks
+    protected_stack user_b
+    protected_stack emergency
+guard_end:
+.set stack_top, stack_bottom+24576
+.set emergency_top, emergency+8192
 
 .section .note.GNU-stack,"",@progbits

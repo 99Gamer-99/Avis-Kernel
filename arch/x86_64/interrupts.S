@@ -46,6 +46,8 @@ vectors:
     .endr
     cmpq $32, 120(%rsp)
     jne .Lsync
+    cmpq $-1, irq_ticks(%rip)
+    je .Ltrap
     incq irq_ticks(%rip)
     mov $0x20, %al
     out %al, $0x20
@@ -54,9 +56,24 @@ vectors:
     movb $1, irq_pending(%rip)
     jmp .Lrestore
 .Lsync:
+    /* Never re-enter Goose or resume a faulting kernel instruction.
+     * INT3 is the one expected boot probe. Double fault has its own IST. */
+    cmpq $8, 120(%rsp)
+    je .Ltrap
+    cmpq $8, 144(%rsp)
+    jne 1f
+    cmpq $32, 120(%rsp)
+    jae 1f
+    cmpq $3, 120(%rsp)
+    jne .Ltrap
+    cmpq $.Lafter_probe, 136(%rsp)
+    jne .Ltrap
+1:
     cmpb $0, goose_active(%rip)
     jne .Ltrap
 .Ldispatch:
+    cmpb $0, app_running(%rip)
+    jne app_trap
     mov %rsp, %rdi
     mov $22, %esi
     mov %rsp, %rdx
@@ -69,6 +86,10 @@ vectors:
     jz .Ltrap
     mov %rax, %rsp
 .Lrestore:
+/* Internal return. RSP%16=0, 22 saved words. Restore 15 GPRs and
+ * RIP/CS/RFLAGS/RSP/SS from the selected frame via iretq. No C return. */
+.globl irq_restore
+irq_restore:
     .irp reg,r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
         pop %\reg
     .endr
@@ -94,17 +115,11 @@ timer_gate:
     ret
 .size timer_gate,.-timer_gate
 
-/* SysV: no arguments, EAX=0 or error. Preserve RBX/RBP/R12-R15/RSP.
- * Entry RSP%16=8, calls aligned. Load IDT, remap PIC, program PIT.
- * IF clear at both boundaries. Exercise software trap and real IRQ0. */
-.globl irq_probe
-.type irq_probe,@function
-irq_probe:
-    .irp reg,rbx,rbp,r12,r13,r14,r15
-        push %\reg
-    .endr
-    sub $8, %rsp
-    mov %rsp, probe_sp(%rip)
+/* SysV leaf: no input/output. Preserve RBX/RBP/R12-R15/RSP.
+ * RSP%16=8, IF=0. Install gates, IST1 for double faults, DPL3 only on 128. */
+.globl idt_init
+.type idt_init,@function
+idt_init:
     lea idt(%rip), %rdi
     lea vectors(%rip), %rsi
     mov $256, %ecx
@@ -118,8 +133,25 @@ irq_probe:
     mov %eax, 8(%rdi)
     add $16, %rdi
     loop 1b
+    movb $1, idt+8*16+4(%rip)
+    movb $0xee, idt+128*16+5(%rip)
     lidt idtr(%rip)
+    ret
+.size idt_init,.-idt_init
+
+/* SysV: no arguments, EAX=0 or error. Preserve RBX/RBP/R12-R15/RSP.
+ * Entry RSP%16=8, calls aligned. With IDT installed, remap PIC, program PIT.
+ * IF clear at both boundaries. Exercise software trap and real IRQ0. */
+.globl irq_probe
+.type irq_probe,@function
+irq_probe:
+    .irp reg,rbx,rbp,r12,r13,r14,r15
+        push %\reg
+    .endr
+    sub $8, %rsp
+    mov %rsp, probe_sp(%rip)
     int3
+.Lafter_probe:
     mov $0x11, %al
     out %al, $0x20
     out %al, $0xa0

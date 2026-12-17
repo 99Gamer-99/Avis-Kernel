@@ -1,7 +1,6 @@
 .bss
 .balign 16
-.globl irq_stacks, irq_history
-irq_stacks: .skip 2*8192
+.globl irq_history
 irq_history: .skip 6*176
 .text
 /* SysV leaf: RDI slot 0/1, RAX fresh frame. Preserve RBX/RBP/R12-R15/RSP.
@@ -10,7 +9,7 @@ irq_history: .skip 6*176
 .type seed_irq,@function
 seed_irq:
     mov %rdi, %rax
-    shl $13, %rax
+    shl $14, %rax
     add $irq_stacks, %rax
     movq $0x5a5a, (%rax)
     add $8192-176, %rax
@@ -90,11 +89,15 @@ preempt_probe:
     int $48
     xor %edi, %edi
     call timer_gate
+    /* Goose checks the exact tick on every dispatch. Six productive
+     * slices may each have one preceding IRQ with no progress. */
     cmpq $12, irq_ticks(%rip)
-    jne 1f
+    jb 1f
+    cmpq $18, irq_ticks(%rip)
+    ja 1f
     cmpq $0x5a5a, irq_stacks(%rip)
     jne 1f
-    cmpq $0x5a5a, irq_stacks+8192(%rip)
+    cmpq $0x5a5a, irq_stacks+16384(%rip)
     jne 1f
     xor %eax, %eax
     add $8, %rsp

@@ -6,13 +6,17 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+def copy_sources(work):
+    for path in ("Makefile", "kernel.goose"):
+        shutil.copy(path, work)
+    for path in ("arch", "src"):
+        shutil.copytree(path, work / path)
+
+
 def reject(goose, qemu, name, file, old, new, reason, abi=False):
     with TemporaryDirectory() as directory:
         work = Path(directory)
-        for path in ("Makefile", "kernel.goose"):
-            shutil.copy(path, work)
-        for path in ("arch", "src"):
-            shutil.copytree(path, work / path)
+        copy_sources(work)
         source = work / file
         text = source.read_text()
         if text.count(old) != 1:
@@ -20,7 +24,7 @@ def reject(goose, qemu, name, file, old, new, reason, abi=False):
         source.write_text(text.replace(old, new))
 
         image = "build/abi-test" if abi else "avis-kernel"
-        subprocess.run(["make", "-s", f"GOOSE={goose}", image], cwd=work, check=True)
+        subprocess.run(["make", "-s", f"GOOSE={goose}", image], cwd=work, check=True, timeout=30)
         command = [sys.executable, "tests/boot.py", qemu, str(work / image)]
         if abi:
             command.append("--abi")
@@ -28,8 +32,87 @@ def reject(goose, qemu, name, file, old, new, reason, abi=False):
         output = result.stdout + result.stderr
         if result.returncode != 1 or any(message not in output for message in reason):
             raise SystemExit(f"{name}: unexpected exit {result.returncode}\n{output}")
-        detail = result.stderr.splitlines()[0]
-        print(f"Rejected {name} (exit {result.returncode}): {detail}")
+        # Verify the detailed host diagnostics above, but keep guest memory
+        # addresses and stack contents out of routine successful test output.
+        codes = [message for message in reason if message.startswith("RAX=")]
+        suffix = " " + codes[0] if codes else ""
+        print(f"Rejected {name} (exit {result.returncode}){suffix}", flush=True)
+
+
+STALL = ("    inc %r12\n    inc %r13", "    nop\n    nop")
+STALL_TRACE = "Stalled A: IRQ 7 retried, IRQ 8 halted, irq_ticks=8 hardware=8, 0 slices"
+
+
+def retry_fixture(source, mode):
+    # Poll the master PIC request register with IF clear. No software IRQs
+    # or delays measured on the host. AL is scratch at both injection sites.
+    latch = """    mov $0x0a, %al
+    out %al, $0x20
+8:  in $0x20, %al
+    test $1, %al
+    jz 8b
+"""
+
+    def insert(text, anchor, code):
+        if text.count(anchor) != 1:
+            raise SystemExit(f"{mode}: missing unique fixture site {anchor}")
+        return text.replace(anchor, code)
+
+    text = source.read_text()
+    if mode == "--stalled-irq":
+        text = insert(text, *STALL)
+    else:
+        text = insert(text, "    int $48", latch + "    int $48")
+        if mode == "--pending-all":
+            # record_frame runs once per productive slice. The last one
+            # returns to the boot stack, so only the first five arm a peer.
+            anchor = "    imul $176, %rdi, %rdi"
+            text = insert(text, anchor, "    cmp $5, %edi\n    je 9f\n" + latch + "9:\n" + anchor)
+    source.write_text(text)
+
+
+def reject_retry(goose, qemu, name, mode, old, new, failure, success):
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        copy_sources(work)
+        retry_fixture(work / "arch/x86_64/preempt.S", mode)
+        source = work / "src/preempt.goose"
+        original = source.read_text()
+        command = [sys.executable, "tests/boot.py", qemu, str(work / "avis-kernel"), mode]
+
+        def check(broken):
+            subprocess.run(["make", "-s", f"GOOSE={goose}", "avis-kernel"], cwd=work, check=True, timeout=30)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=12)
+            output = result.stdout + result.stderr
+            signature = "0xe120" if broken or mode == "--stalled-irq" else "0x41564953"
+            reason = failure if broken else success
+            if (result.returncode != int(broken) or reason not in output.splitlines() or
+                    f"QEMU: CS64 RAX={signature} HLT=1" not in output.splitlines()):
+                raise SystemExit(f"{name}: expected {reason}, exit {result.returncode}\n{output}")
+
+        if original.count(old) != 1:
+            # Diagnose an already broken input with the same live fixture.
+            check(False)
+            raise SystemExit(f"{name}: update the injection point in src/preempt.goose")
+        source.write_text(original.replace(old, new))
+        check(True)
+        source.write_text(original)
+        check(False)
+        print(f"Rejected {name} (exit 1) | 1 -> 0 | {failure} -> {success}", flush=True)
+
+
+def retry_tests(goose, qemu):
+    reject(goose, qemu, "stalled irq_thread", "arch/x86_64/preempt.S",
+           *STALL, ["DEFER 2 -> A", "RAX=0xe120 HLT=1", STALL_TRACE])
+    reject_retry(goose, qemu, "dropped iretq retry", "--pending-irq",
+                 "if retrying { return 0; }", "return 0;", "IRQ 7 stopped at A entry",
+                 "IRQ 7 at A entry, R12=R13=0, same frame restored, 13 ticks")
+    reject_retry(goose, qemu, "late stall", "--stalled-irq",
+                 "retrying = true;", "retrying = early_ticks > 0;",
+                 "IRQ stop expected 8 ticks, got irq_ticks=9 hardware=9", STALL_TRACE)
+    reject_retry(goose, qemu, "missing retry reset", "--pending-all",
+                 "retrying = false;", "", "IRQ 9 stopped at B entry after A1",
+                 "IRQ retries 7,9,11,13,15,17 | A1 B1 A2 B2 A3 B3 | 18 ticks")
 
 
 def corrupt_once(number, instruction, site="pop %rbx"):
@@ -47,7 +130,7 @@ def corrupt_once(number, instruction, site="pop %rbx"):
 
 def main(goose, qemu):
     # Flip a byte after the guards have been initialized, before the first switch.
-    for task, offset in (("A", "0"), ("B", "STACK_BYTES + 7")):
+    for task, offset in (("A", "0"), ("B", "STACK_STRIDE + 7")):
         site = "first_sp = saved_sp[queue.current];"
         reject(goose, qemu, f"canary {task}", "kernel.goose", site,
                f"pool[{offset}] = 0;\n    {site}",
@@ -114,7 +197,8 @@ def main(goose, qemu):
            "movb $1, irq_pending", "movb $0, irq_pending", ["BUSY EXIT", "RAX=0xe203"])
     reject(goose, qemu, "synchronous trap inside Goose", "arch/x86_64/preempt.S",
            "hold_ticks:\n", "hold_ticks:\n    int3\n", ["RAX=0xe103"])
-    site = "mov %ebx, %esi"
+    retry_tests(goose, qemu)
+    site = "mov %rsi, boot_info(%rip)"
     for name, change in (("absent map", "andl $-65, (%rsi)"),
                          ("unmapped table", "movl $0x1ffff8, 48(%rsi)"),
                          ("short record", "movl 48(%rsi), %eax\n    movl $19, (%rax)")):
@@ -132,7 +216,7 @@ def main(goose, qemu):
     for offset in (8, 24):
         store = f"mov %rax, WINDOW+12288+{offset}"
         reject(goose, qemu, f"executable user page +{offset}", "arch/x86_64/spaces.S",
-               "bts $63, %rax\n    " + store, store, ["Page entry", "RAX=0x41564953"])
+               "bts $63, %rax\n    " + store, store, ["USER STATE FAIL", "RAX=0xe407"])
     # Switches 10 and 11 save A and B for the last time. Neither resumes.
     save = "mov %rsp, (%rdi)"
     for number, task in enumerate("AB", 10):

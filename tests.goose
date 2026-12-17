@@ -13,7 +13,7 @@ fn test_arena() {
 }
 
 fn test_queue() {
-    var pool: u8[SLOT_COUNT * STACK_BYTES] = [0; SLOT_COUNT * STACK_BYTES];
+    var pool: u8[(SLOT_COUNT - 1) * STACK_STRIDE + STACK_BYTES] = [0; (SLOT_COUNT - 1) * STACK_STRIDE + STACK_BYTES];
     var a = Arena { capacity: pool.len, .. };
     var s = Scheduler { .. };
     assert(select_next(s) == -1);
@@ -22,8 +22,8 @@ fn test_queue() {
     assert(!try_pause(s));
     for i in SLOT_COUNT {
         assert(add_task(s, a, pool) == i);
-        assert(s.tops[i] == (i + 1) * STACK_BYTES);
-        let base = i * STACK_BYTES;
+        assert(s.tops[i] == i * STACK_STRIDE + STACK_BYTES);
+        let base = i * STACK_STRIDE;
         assert(guard_ok(i, pool[base..base + STACK_BYTES]));
         for j in GUARD_BYTES {
             pool[base + j] = 0;
@@ -43,7 +43,7 @@ fn test_queue() {
 
 fn test_formats_and_boot() {
     var data: u8[512] = [0; 512];
-    var pool: u8[TASK_COUNT * STACK_BYTES] = [0; TASK_COUNT * STACK_BYTES];
+    var pool: u8[(TASK_COUNT - 1) * STACK_STRIDE + STACK_BYTES] = [0; (TASK_COUNT - 1) * STACK_STRIDE + STACK_BYTES];
     assert(avis_format(data[0..0]) == UNKNOWN);
     assert(prepare_boot(0, data, pool) == 1);
     assert(prepare_boot(MULTIBOOT_MAGIC, data, pool) == 2);
@@ -55,9 +55,9 @@ fn test_formats_and_boot() {
     assert(avis_format(data[0..64]) == ELF);
     assert(prepare_boot(MULTIBOOT_MAGIC, data, pool[0..pool.len - 1]) == 4);
     assert(prepare_boot(MULTIBOOT_MAGIC, data, pool) == 0);
-    assert(pool[0] == 0xa5 && queue.current == 0 && arena.used == TASK_COUNT * STACK_BYTES);
-    assert(guard_ok(1, pool[STACK_BYTES..pool.len]));
-    assert(!guard_ok(0, pool[STACK_BYTES..pool.len]));
+    assert(pool[0] == 0xa5 && queue.current == 0 && arena.used == (TASK_COUNT - 1) * STACK_STRIDE + STACK_BYTES);
+    assert(guard_ok(1, pool[STACK_STRIDE..pool.len]));
+    assert(!guard_ok(0, pool[STACK_STRIDE..pool.len]));
     data[5] = 2;
     assert(avis_format(data) == UNKNOWN);
 
@@ -91,7 +91,24 @@ fn test_pages() {
     assert(!low_range(0x1ff000, 4097, 0x120000));
 }
 
+fn test_limits() {
+    let max = 0x7fffffffffffffff;
+    let high = ~(0 as u64);
+    assert(valid_span(high - 1, 1) && !valid_span(high - 1, 2));
+    assert(!valid_span(0, 0) && !valid_span(high, 1));
+    assert(fits_records(max / 16, 16) && !fits_records(max / 16 + 1, 16));
+    assert(!fits_records(-1, 16) && !fits_records(max, 0));
+    assert(!low_range(max, 1, 0x110000) && !low_range(0x500, max, 0x110000));
+    var a = Arena { capacity: max, used: max - 15 };
+    assert(reserve(a, 15) == max - 15 && a.used == max);
+    assert(reserve(a, 1) == -1 && a.used == max);
+    var q = Scheduler { current: max, paused: true, .. };
+    assert(select_next(q) == -1);
+    print("Avis: address, size and counter boundaries OK");
+}
+
 fn main() {
+    test_limits();
     test_pages();
     test_arena();
     test_queue();

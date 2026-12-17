@@ -19,7 +19,7 @@ export fn avis_irq(frame: u64[:], sp: u64, ticks: u64, cr2: u64) -> u64 {
         return sp;
     }
     if ticks_seen == 4 { return schedule_irq(frame, sp, ticks); }
-    if frame[15] != 32 || !breakpoint_seen || ticks != ticks_seen + 1 { return 0; }
+    if ticks_seen > 3 || frame[15] != 32 || !breakpoint_seen || ticks != ticks_seen + 1 { return 0; }
     ticks_seen = ticks;
     report("IRQ ");
     serial_write(('0' + ticks) as u8);

@@ -5,53 +5,20 @@
 .set UTOP,  0x40004000
 .bss
 .balign 4096
-.globl kernel_pt, scratch_pt, user_stacks, space_audit
-kernel_pt: .skip 4096
+.globl scratch_pt, space_audit
 scratch_pt: .skip 4096
-user_stacks: .skip 2*8192
 space_audit: .skip 2*4*4096
 .balign 16
+.globl tss
 tss: .skip 104
 
 .text
-/* SysV leaf: no input, EAX=0 or 0xe401 without NX. Preserve RBX/RBP,
- * R12-R15/RSP. Entry RSP%16=8. IF clear. Split the low map, enable
- * supervisor WP and NX, install TSS and allow only INT 128 from CPL3. */
+/* SysV: no input, EAX=0. Preserve RBX/RBP/R12-R15/RSP.
+ * RSP%16=8, IF clear. Install TSS with emergency IST, then IDT. */
 .globl vm_init
 .type vm_init,@function
 vm_init:
-    push %rbx
-    mov $0x80000001, %eax
-    cpuid
-    pop %rbx
-    test $0x100000, %edx
-    jz .Lno_nx
-    mov $0xc0000080, %ecx
-    rdmsr
-    or $0x800, %eax
-    wrmsr
-    xor %ecx, %ecx
-1:  mov %rcx, %rax
-    shl $12, %rax
-    or $1, %rax
-    cmp $image_start, %rax
-    jb 2f
-    cmp $ro_start, %rax
-    jb 3f
-    cmp $rw_start, %rax
-    jb 4f
-2:  or $2, %rax
-4:  bts $63, %rax
-3:  mov %rax, kernel_pt(,%rcx,8)
-    inc %ecx
-    cmp $512, %ecx
-    jb 1b
-    movq $kernel_pt+3, pd(%rip)
-    mov %cr3, %rax
-    mov %rax, %cr3
-    mov %cr0, %rax
-    bts $16, %rax
-    mov %rax, %cr0
+    movq $emergency_top, tss+36(%rip)
     mov $tss, %eax
     mov %ax, tss_desc+2(%rip)
     shr $16, %eax
@@ -60,21 +27,22 @@ vm_init:
     movw $104, tss+102(%rip)     /* no user I/O bitmap */
     mov $40, %ax
     ltr %ax
-    movb $0xee, idt+128*16+5(%rip)
+    sub $8, %rsp
+    call idt_init
+    add $8, %rsp
     xor %eax, %eax
-    ret
-.Lno_nx:
-    mov $0xe401, %eax
     ret
 .size vm_init,.-vm_init
 
 /* SysV leaf: RDI slot, RSI points to seven owned physical addresses,
- * RDX=0 create, 1 retire. EAX=0 or error. Preserve RBX/RBP/R12-R15/RSP.
+ * RDX=0 create, 1 retire, 2 pattern test. RCX=fixture index.
+ * EAX=0 or error. Preserve RBX/RBP/R12-R15/RSP.
  * Entry RSP%16=8, IF clear on host CR3. Map temporarily, wipe seven
  * frames, initialize or archive tables, then remove the writable alias. */
 .globl vm_pages
 .type vm_pages,@function
 vm_pages:
+    mov %rcx, %r11
     mov %rdi, %r8
     mov %rsi, %r9
     xor %ecx, %ecx
@@ -88,8 +56,23 @@ vm_pages:
     movq $scratch_pt+3, pd+8(%rip)
     mov $pml4, %eax
     mov %rax, %cr3
+    cmp $1, %rdx
+    je .Lretire
+    /* A previous synthetic owner fills all seven frames before release.
+     * Check every byte on reallocation before the mandatory wipe. */
+    movabs $0xa55aa55aa55aa55a, %rax
+    mov $WINDOW, %edi
+    mov $3584, %ecx
     test %rdx, %rdx
-    jz 2f
+    jz .Ldirty
+    rep stosq
+    xor %eax, %eax
+    jmp .Lunmap
+.Ldirty:
+    repe scasq
+    jne .Lwipe_fail
+    jmp 2f
+.Lretire:
     mov %r8, %rdi
     shl $14, %rdi
     add $space_audit, %rdi
@@ -105,7 +88,7 @@ vm_pages:
     repe scasq
     jne .Lwipe_fail
     mov %r8, %r10
-    shl $13, %r10
+    shl $14, %r10
     add $user_stacks, %r10
     mov %r10, %rdi
     mov $1024, %ecx
@@ -133,13 +116,14 @@ vm_pages:
     mov 48(%r9), %rax
     or $7, %rax
     bts $63, %rax
-    mov %rax, WINDOW+12288+24    /* leave index 2 unmapped */
+    mov %rax, WINDOW+12288+24    /* indices 2 and 4 stay absent */
     lea user_code(%rip), %rsi
     mov $WINDOW+16384, %edi
     mov $(user_end-user_code), %ecx
     rep movsb
     movq $0x6b6b, (%r10)
     add $8192-176, %r10
+    mov %r11, 16(%r10)           /* R13 = fixture index */
     mov %r8, 72(%r10)            /* RDI = slot */
     movq $UCODE, 136(%r10)
     movq $0x23, 144(%r10)
@@ -169,7 +153,7 @@ vm_pages:
 .type vm_enter,@function
 vm_enter:
     mov %rdi, %rax
-    shl $13, %rax
+    shl $14, %rax
     add $user_stacks+8192, %rax
     mov %rax, tss+4(%rip)
     sub $176, %rax
@@ -187,7 +171,7 @@ vm_leave:
     mov %cr3, %rcx
     cmp %rcx, %rsi
     jne 1f
-    shl $13, %rdi
+    shl $14, %rdi
     add $user_stacks, %rdi
     cmpq $0x6b6b, (%rdi)
     jne 1f
@@ -210,9 +194,9 @@ user_dispatch:
     ret
 .size user_dispatch,.-user_dispatch
 
-/* Embedded Ring 3 fixture, not a C call. RDI=slot, aligned private RSP.
+/* Embedded Ring 3 fixture, not a C call. RDI=slot, R13=case, aligned RSP.
  * No return or preserved GPRs. Check zero-fill, store a private counter,
- * checkpoint via INT 128, then attempt a denied write (A) or exit (B). */
+ * checkpoint via INT 128, then attempt a forbidden operation (A) or exit (B). */
 .globl user_code, user_fault, user_end
 user_code:
     mov %rdi, %r12
@@ -232,14 +216,62 @@ user_code:
 1:  mov %rsi, UDATA
     push %rsi
     mov $1, %eax
+    stc
+    std
     int $128
+    jnc .Luser_fail
+    pushfq
+    pop %rdx
+    cld
+    test $0x400, %edx
+    jz .Luser_fail
     pop %rsi
     cmp %rsi, UDATA
     jne .Luser_fail
     test %r12, %r12
     jnz 2f
+    cmp $1, %r13
+    je user_write_kernel
+    cmp $2, %r13
+    je user_read_kernel
+    cmp $3, %r13
+    je .Ldata
+    cmp $4, %r13
+    je .Ldown
+    cmp $5, %r13
+    je user_high
+    cmp $6, %r13
+    je .Lstack
+    cmp $7, %r13
+    je user_cli
 user_fault:
     movb $0, UCODE
+    jmp .Luser_fail
+user_write_kernel:
+    movb $1, page_state
+    jmp .Luser_fail
+user_read_kernel:
+    movb page_state, %al
+    jmp .Luser_fail
+.Ldata:
+    mov $UDATA+8, %eax
+    jmp .Lexec
+.Lstack:
+    mov $UTOP-4096, %eax
+.Lexec:
+    movb $0xc3, (%rax)          /* RET if the NX bit is missing */
+    call *%rax
+    jmp .Luser_fail
+.Ldown:
+    mov $UTOP-4096, %esp
+user_low:
+    push %rsi
+    jmp .Luser_fail
+user_high:
+    mov %rsi, (%rsp)
+    jmp .Luser_fail
+user_cli:
+    cli
     jmp .Luser_fail
 2:  incq UDATA
     mov UDATA, %rsi
