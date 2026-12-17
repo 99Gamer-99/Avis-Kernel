@@ -1,5 +1,9 @@
 # Avis Çekirdeği Yol Haritası
 
+Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+`hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
+Windows hedefi seçili programlar, tüm Windows değil.
+
 Avis, x86-64 üzerinde çalışan bağımsız bir işletim sistemi çekirdeğidir. Hedef,
 mevcut Linux uygulamalarını değiştirmeden geniş ölçekte çalıştırmak, AppImage
 paketlerini açıp çalıştırmak ve Windows `.exe` uygulamalarını bir uyumluluk
@@ -22,10 +26,10 @@ noktasıdır. [Ranix proje sitesi](https://ranix.org/)
 
 | Aşama | Yapılacak iş | Geçiş ölçütü |
 | --- | --- | --- |
-| **0 · Mevcut temel** | QEMU'da 64 bit açılış, Goose derleme hattı, sabit bellek havuzu, görev sırası ve ELF/PE başlık kontrolü. | `make test` geçer. QEMU, `AVIS` imzasını görür. Uygulama yükleme henüz plan aşamasındadır. |
+| **0 · Mevcut temel** | QEMU'da 64 bit açılış, Goose derleme hattı, sabit bellek havuzu, görev sırası ve ELF/PE başlık kontrolü. | `make test` geçer. QEMU, `AVIS` imzasını görür. |
 | **1 · Görev ve bellek** | Seri çıktı, iki çekirdek görevi arasında isteğe bağlı geçiş, ardından zamanlayıcı kesmesiyle geçiş. Fiziksel bellek sayfalarını ayırma ve geri verme, süreçlere ayrı adres alanları oluşturma. | QEMU'da iki görev kendi sayaç ve yığınlarını korur. Bir süreç hatalı bellek erişimi yaptığında çekirdek ve diğer süreç çalışmaya devam eder. |
 | **2 · İlk Linux uygulaması** | 64 bit statik ELF yükleyici, kullanıcı modunda çalıştırma, Linux x86-64 sistem çağrısı kurallarına göre başlangıçta `write` ve `exit`. | Linux için derlenmiş aynı ikili, Avis'te beklenen metni ve çıkış kodunu üretir. |
-| **3 · Geniş Linux uyumu** | Dinamik yükleyiciyi (`PT_INTERP`) ve paylaşılan kütüphaneleri devreye al. Dosya ve süreç işlemleri, bellek eşleme, sinyaller, iş parçacıkları, ağ ve grafik uygulamalarının ihtiyaçlarını testlere göre genişlet. | Önce bir dağıtımdan alınmış dinamik konsol programı çalışır. Sonra standart konsol, ağ ve masaüstü uygulamaları, her birine ait gerçek görevlerle denenir. |
+| **3 · Geniş Linux uyumu** | Statik glibc başlangıcından sonra dinamik yükleyiciyi (`PT_INTERP`) ve paylaşılan kütüphaneleri devreye al. Dosya ve süreç işlemleri, bellek eşleme, sinyaller, iş parçacıkları, ağ ve grafik uygulamalarının ihtiyaçlarını testlere göre genişlet. | Önce bir dağıtımdan alınmış dinamik konsol programı çalışır. Sonra standart konsol, ağ ve masaüstü uygulamaları, her birine ait gerçek görevlerle denenir. |
 | **4 · AppImage** | Kullanıcı alanında ilk x86-64 Type 2 paketi SquashFS arşivinden çıkar, `AppRun` ile başlat. Sonra standart çalıştırıcının kullandığı FUSE yolunu ekle. | Önce örnek paketin içindeki uygulama beklenen işi yapar. Ardından değiştirilmemiş Type 2 AppImage doğrudan çağrıldığında çalışır ve kapanır. |
 | **5 · Windows `.exe`** | 64 bit PE32+ konsol örneğiyle başla. Yükleyici, bölümleri belleğe eşler ve gerekirse adresleri düzeltir. Kullanıcı alanındaki Windows uyumluluk katmanı, programın çağırdığı Windows işlevlerini sağlar. Daha geniş uygulama desteği için Wine taşımasını değerlendir. | Değiştirilmemiş bir Windows konsol `.exe` dosyası, içe aktardığı işlevlerle çıktı verir ve beklenen kodla kapanır. Kapsam uygulama çalıştırmadır. |
 | **6 · Ölçek ve gerçek donanım** | Çok çekirdek desteği, daha geniş donanım denemesi ve ölçümlerin gösterdiği darboğazları iyileştirme. | Desteklenen bir x86-64 makinede temel senaryolar geçer. Uygulama uyumu ve performans sonuçları ölçüm koşullarıyla yayımlanır. |
@@ -72,12 +76,54 @@ dönüşü, kesmeyle zorunlu geçiş, etkin Goose çağrısında erteleme, fizik
 sayfa ayırma ve iki yerleşik Ring 3 görevinde yalıtım testleri geçti.
 [Kanıtlar ve bozma deneyleri](TESTING.md) aynı test zincirinde yer alır.
 
-Geçiş ölçütü, A’nın korumalı koda yazma hatasından sonra B’nin özel sayacını
-1’den 2’ye yükseltmesi, çıkması ve çekirdeğin sayfaları geri alıp `AVIS`
-imzasına ulaşmasıdır. Bu sonuç yerleşik test koduyla gözlendi.
+Aşama 1 güvenlik kapısında sekiz kullanıcı ihlalinin her birinde yalnız A
+durmalı, B kendi sayacını 1’den 2’ye taşıyıp çıkmalı, çekirdek 14 çerçeveyi
+temizleyip geri almalıdır. Çekirdek hataları ise kontrollü durmalıdır.
+[Tehdit modeli](THREAT_MODEL.md) ve [51 madde](SECURITY.md) hangi sonucun
+hangi aşama için geçerli olduğunu gösterir.
 
-Bağımsız kabulden sonraki ilk iş Linux için derlenmiş **aynı statik x86-64
-ELF** dosyasını Linux ve Avis üzerinde çalıştırmaktır. `write` ile üretilen
-baytlar ve `exit` kodu eşleşmelidir. Kullanıcı uygulaması aşamasında kayan
-nokta ve SIMD durumunun saklanması ayrıca doğrulanacak. Dinamik ELF,
-AppImage, Windows, çok çekirdek ve gerçek donanım daha sonraki aşamalardadır.
+## Aşama 2 · İlk çalışan program
+
+[hello-static v1](COMPATIBILITY.md) tek süreçte statik x86-64 ELF64 olarak
+çalıştı. `make app-test` aynı dosyanın Linux ve Avis çıktısını ve 0/42 çıkış
+kodlarını karşılaştırır. Yükleme, `write`, `exit`, iki kez çalıştırma, hata
+yalıtımı ve iade bu dar kapsamda sınanır.
+
+## Aşama 3’e giriş
+
+[hello-libc v1](COMPATIBILITY.md) ile statik glibc başlangıcı, TLS, heap,
+RELRO ve SSE2 durumunun korunması sınandı. `make app-test` aynı ikilinin
+Linux ve Avis’te satır sonu dahil sekiz baytlık çıktısını ve 0/42 çıkışlarını
+doğrular. Geniş Linux uyumu hâlâ açık. Dosya erişimi, `PT_INTERP` ve `mmap`
+için ölçülen sınırlar [paket durumunda](IMPLEMENTATION_STATUS.md) kayıtlıdır.
+AppImage, Windows, çok çekirdek ve gerçek donanım ayrı aşamalardadır.
+
+## Sekiz paketin aşamalarla ilişkisi
+
+Aşama numaralarıyla iş paketi numaraları farklıdır. [Durum defteri](IMPLEMENTATION_STATUS.md)
+her paket için ölçülen sonucu verir.
+
+| Aşama | Katkı | Kalan |
+| --- | --- | --- |
+| 3 · Geniş Linux uyumu | Paket 1–6. Dosya okuma, 16 MiB özel eşleme, diskten statik execve, iki eşzamanlı istek ve dinamik fork/execve | Profillerin birlikte çalışması, genel TCP ve dağıtım programları |
+| 4 · AppImage | Paket 8. Kullanıcı alanında kendi Type 2 örneklerimiz, zlib ve XZ | Genel SquashFS, FUSE ve üçüncü taraf programları |
+| 5 · Seçili Windows programları | Bu işte değişiklik yok | PE ve Win32 kapsam dışında |
+| 6 · Ölçek ve gerçek donanım | Paket 7. QEMU'da VGA, PS/2, IDE ve BIOS ISO | Gerçek aygıtlar, SMP, DMA/IOMMU ve imzalı açılış |
+
+Bu katkılar ilgili aşamanın tamamlandığını göstermez.
+
+## Bekleyen güvenlik işleri
+
+| Aşama | Sınanacak koruma ve kabul ölçütü |
+| --- | --- |
+| 2–3 | Yeni programlar eklenince kullanıcı tamponlarını, süreç kaynaklarını, sayfa ve süre sınırlarını yeniden doğrula. |
+| 3 | En az yetki, hesap ve dosya izinleri, bağlantılar, güvenilmeyen dosya sistemleri, eşzamanlı erişim, adres rastgeleleştirme, SMEP/SMAP, ağ paketleri ve erişim kuralları. Her izin için reddetme yolu sınanmalı. |
+| 4 | AppImage ve SquashFS girdisi geçici dizinden çıkamamalı. İzinler ve kapanış temizliği bozuk paketlerde de denetlenmeli. |
+| 5 | PE bölüm sınırları, içe aktarmalar ve dar Win32 izinleri. Kapsam dışındaki çağrılar kontrollü reddedilmeli. |
+| 6 | Sürücü ve DMA sınırları, IOMMU, imzalı açılış ve güncelleme, modül yükleme, güvenilir rastgelelik, denetim günlüğü ve yan kanal riskleri gerçek platformda değerlendirilmeli. |
+
+## Genişletme sırası
+
+[Durum çizelgesi](IMPLEMENTATION_STATUS.md) paket 1–6'yı Aşama 3,
+paket 7'yi Aşama 6'nın QEMU bölümü ve paket 8'i Aşama 4'ün ilk
+basamağı olarak izler. Gerçek donanım doğrulaması ayrıdır.

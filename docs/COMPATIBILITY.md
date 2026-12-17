@@ -1,6 +1,9 @@
 # Avis uyumluluk defteri
 
-Avis henüz uygulama çalıştırmıyor. Bu pakette uygulama denenmedi.
+Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+`hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
+Windows hedefi seçili programlar, tüm Windows değil.
+Her sonuç belirtilen sürüm ve argümanlarla sınırlıdır.
 Yerleşik Ring 3 görevleri, çekirdek görevleri ve ELF/PE başlık testleri
 uygulama uyumluluğu kanıtı sayılmaz.
 
@@ -10,3 +13,65 @@ aynı uygulama sürümlerini yeniden sınayın.
 
 | Uygulama | Sürüm | Grup | Durum | Eksik işlev | Kanıt |
 | --- | --- | --- | --- | --- | --- |
+| hello-static | 1 | konsol | çalışıyor | Bu örnekte yok | [Linux ve Avis karşılaştırması](../tests/apps.py) · [Sürüm ve iki koşu](TESTING.md) |
+| hello-libc | 1 | konsol | çalışıyor | Bu örnekte yok. `rseq` ve `ioctl` için ENOSYS, `/proc/self/exe` için ENOENT ile devam eder | [İki sistem ve iki yükleme](../tests/libc.py) · [Derleme](TESTING.md) |
+
+[Kaynak](../tests/progs/hello-static.S) doğrudan `write` ve `exit` kullanır.
+Her iki sistemde de çıktı `4d657268616261`, çıkış sırasıyla 0 ve 42’dir.
+[hello-libc v1](../tests/progs/hello-libc.c) GCC 16.2.1 ve glibc 2.44 ile
+`gcc -static` kullanır. İkili 856.664 bayttır. SHA-256 özeti
+`dcabb671a764cb59b16b545c35df4068b011de25be30903b02f11b947fab5d9c`.
+
+| Aynı dosya | Linux stdout / stderr / çıkış | Avis stdout / stderr / çıkış, art arda iki kez |
+| --- | --- | --- |
+| `hello-libc` | `4d6572686162610a` / boş / 0 | `4d6572686162610a` / boş / 0 |
+| `hello-libc 42` | `4d6572686162610a` / boş / 42 | `4d6572686162610a` / boş / 42 |
+
+Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
+`getrandom` bu sürümde öngörülebilir. Güvenlik amaçlı kullanılmamalıdır.
+
+## Dosya örnekleri
+
+| Uygulama | Sürüm | Grup | Durum | Eksik işlev | Kanıt |
+| --- | --- | --- | --- | --- | --- |
+| hello-read | 1 | konsol | çalışıyor | Salt okunur AVFS, 1024 bayt yol, süreç başına 32 tanıtıcı | [İki yükleme ve hatalar](../tests/fileio.py) |
+
+| Program | Sürüm | Grup | Durum | Sınır | Kanıt |
+| --- | --- | --- | --- | --- | --- |
+| mmap-test | 1 | bellek | çalışıyor | 4096 sayfa, 16 MiB | [İki koşu](../tests/vm.py) |
+| mmap-file | 1 | bellek | çalışıyor | Salt okunur AVFS | [İki koşu](../tests/vm.py) |
+
+## Yeni başvuru programları
+
+| Uygulama | Sürüm | Grup | Durum | Sınır | Kanıt |
+| --- | --- | --- | --- | --- | --- |
+| fork-tree | 1 | süreç | çalışıyor | Avis iki kez aynı sırada 2, 3, 4 yazar. Linux kendi PID değerlerini verir | [İki koşu](../tests/processes.py) |
+| fork-fault | 1 | süreç | çalışıyor | Çocuk hatasından sonra ebeveyn OK yazar. Genel sinyal işleyicisi yok | [İki koşu](../tests/processes.py) |
+| exec-test | 1 | süreç | çalışıyor | AVFS üzerinde statik hello-libc, çıkış 42. Dinamik örnek ayrı satırda | [İki koşu](../tests/processes.py) |
+| fork-map | 1 | süreç | çalışıyor | Özel eşleme, boş sayfa, PROT_NONE, ortak ofset ve yeniden açma | [İki koşu](../tests/processes.py) |
+| rotation | 1 | süreç | çalışıyor | 3 çocuk, 3 sanal saat ayarı. Genel gecikme üst sınırı yok | [Zamanlama](../tests/rotation.py) |
+| net-pair | 1 | ağ | çalışıyor | İki yerel akış, 20 tur. İki konuk bağlantısı ayrıca sınanıyor | [Veri ve EOF](../tests/progs/net-pair.c) |
+| file-write | 1 | disk | çalışıyor | Yalnız AD01, 448 baytlık dosyalar, güç kesintisi garantisi yok | [İki açılış](../tests/disk.py) |
+| net-echo | 1 | ağ | kısmen | 127.0.0.1 üzerinde dört baytlık akış ve datagram. Sekiz uç, tek bekleyen bağlantı | [İki koşu](../tests/network.py) |
+| net-http | 1 | ağ | kısmen | 1 MiB GET ve kapalı port 111 eşleşti. Bu büyük aktarım sıralı | [Yerel sunucu](../tests/network.py) |
+| net-udp | 1 | ağ | çalışıyor | Bağlı soket, 9 bayt yankı, yalnız QEMU ağ geçidi ve deney portu | [İki koşu](../tests/network.py) |
+| hello-dyn | 1 | dinamik | çalışıyor | Gerçek ld.so ve libc, 8 bayt ve 0/42, değişken PIE tabanı | [İki koşu](../tests/dynamic.py) |
+| hello-math | 1 | dinamik | çalışıyor | Aynı profil, ek libm, 7 bayt ve 0/42 | [İki koşu](../tests/dynamic.py) |
+| hw-input | 1 | donanım | çalışıyor | QEMU standart VGA ve PS/2, ASCII, tek satır | [QMP ve Linux](../tests/hardware.py) |
+| appimage-fixture | v1 | AppImage | kısmen | Kendi Type 2 paketimiz, statik AppRun, PID eşlemesi, en çok 14 ek argüman. Küçük paket bağlantı sınamaları, FUSE ve Type 1 yok | [Çalıştırıcı ve doğrudan AppRun](../tests/test_package.py) |
+| adopt | 1 | süreç | çalışıyor | PID 1 çıkar, PID 2 ebeveynsiz çalışır, PID 3 sonucunu bekler | [Çıkış sırası](../tests/processes.py) |
+| disk-wide | 2 | disk | çalışıyor | AD02, 32 nesne, 4096 bayt, statik ELF, yarım imaj ve yazma sırasında QEMU kesintisi | [İki sürüm](../tests/wide.py) |
+| net-double | 1 | ağ | çalışıyor | Aynı yerel porta iki eşzamanlı istek, üçüncü bağlantı EBUSY | [Ters cevap sırası](../tests/network.py) |
+| dyn-fork | 1 | süreç | çalışıyor | AVFS ile PIE ebeveyn ve çocuk, geçersiz execve sonrası devam | [Dinamik deney](../tests/dynamic.py) |
+| hello-static | ISO | BIOS | çalışıyor | QEMU sanal CD, VGA ve seri kanal. Gerçek aygıt denenmedi | [Açılış](../tests/hardware.py) |
+| large-zlib, large-xz | 2 | AppImage | kısmen | Üretilen iki paket, 31 kayıt, tek fragment, statik AppRun. Üçüncü taraf denenmedi | [Üretici](../tests/appimage/large_fixture.py) ve [çalıştırma](../tests/test_package.py) |
+
+Tüm satırların kapsamı [çalışma durumunda](IMPLEMENTATION_STATUS.md)
+belirtilen tek işlemcili QEMU profilidir. Konuk doğrudan ana sistemin dosya
+sistemine veya ağ kartına erişmez.
+
+Paylaşılan yazılabilir eşleme, MAP_HUGETLB, MAP_LOCKED, CLONE_VM ve
+CLONE_THREAD desteklenmez. Dinamik profil gerçek ld.so ile hem açılışta hem
+AVFS üzerinden execve sırasında kurulur. Adres çeşitlendirmesi ana PIE ve
+yorumlayıcıyla sınırlıdır. Genel sinyal iletimi ve FUSE yoktur. Dinamik testte rseq ile ioctl için ENOSYS görüldü.
+[Çağrı karşılaştırması](TESTING.md) geri dönüşleri ve kullanılan programları verir.

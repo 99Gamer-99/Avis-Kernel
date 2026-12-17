@@ -1,21 +1,27 @@
 # Avis x86-64 mimarisi
 
+Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+`hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
+Windows hedefi seçili programlar, tüm Windows değil.
+
 Aşama 1 tek işlemcide üç ayrı görev çifti kullanır. İki Goose görevi sırayı
-gönüllü devreder. İki çekirdek döngüsünü zamanlayıcı keser. Son çift,
-birbirinden ayrı adres alanlarında kullanıcı yetkisiyle (Ring 3) çalışır.
+gönüllü devreder. İki çekirdek döngüsünü zamanlayıcı keser. Son çift sekiz kez
+yeniden kurulur ve ayrı adres alanlarında kullanıcı yetkisiyle (Ring 3) çalışır.
 Her deney kendi A ve B adlarını kullanır.
 
 ## Dosyalar ve katmanlar
 
 | Katman | Dosya | Dil | Sorumluluk |
 | --- | --- | --- | --- |
-| Açılış | `arch/x86_64/boot.S` | Assembly | Multiboot v1 girişi, GDT, ilk 2 MiB için bire bir eşleme, 64 bit moda geçiş, 8 KiB açılış yığını ve duruş |
+| Açılış | `arch/x86_64/boot.S` | Assembly | Multiboot v1 girişi, GDT, koruma sayfaları hariç ilk 2 MiB için bire bir eşleme, 64 bit moda geçiş, 24 KiB açılış yığını ve duruş |
 | Seri port | `arch/x86_64/serial.S` | Assembly | COM1 kurulumu ve hazır olana kadar bekleyerek yazma |
 | Bağlam | `arch/x86_64/context.S` | Assembly | İlk çerçeve, yığın ve yazmaç değişimi, görev adımına giriş |
 | Kesme | `arch/x86_64/interrupts.S`, `preempt.S` | Assembly | IDT, PIC/PIT, ortak çerçeve, iki kesilebilir döngü ve `iretq` |
 | Adres alanı | `arch/x86_64/spaces.S` | Assembly | Sayfa tabloları, TSS, CR3, sıfırlama ve yerleşik Ring 3 test kodu |
 | Kesme kararı | `src/interrupts.goose`, `src/preempt.goose` | Goose | Olay denetimi, bekleyen istek, zaman dilimi ve sıradaki çerçeve |
 | Fiziksel bellek | `src/pages.goose` | Goose | Multiboot kayıtlarını doğrulama, rezervasyon, ayırma ve iade |
+| Harici süreç | `src/loader.goose`, `src/application.goose`, `src/syscall.goose` | Goose | ELF, yığın, sayfa izinleri, sistem çağrıları ve iade |
+| İşlemci durumu | `arch/x86_64/application.S` | Assembly | Geçici pencereler, FS, x87/SSE2, MSR ve kullanıcı dönüşü |
 | Görev ömrü | `src/spaces.goose` | Goose | Sayfa sahipliği, kullanıcı görevi seçimi, hata ve çıkış sonrası geri alma |
 | Yerleşim | `arch/x86_64/kernel.ld` | GNU ld betiği | ELF yükleme bölgeleri, ilk eşleme sınırı ve BSS |
 | Derleyici bağlantısı | `arch/x86_64/entry.c`, `avis_runtime.h` | C | Goose başlatma ve zorunlu çalışma zamanı işlevleri |
@@ -26,8 +32,8 @@ Her deney kendi A ve B adlarını kullanır.
 | Denetim | `tests.goose`, `arch/x86_64/abi_test.S`, `tests/*.py` | Goose, assembly, Python | Birim testleri, ayrı ABI ikilisi, ELF ve QEMU doğrulaması, bozma testleri |
 
 Ring 3 test kapısı yalnızca yerleşik görevlerin durumunu bildirir.
-Sistem çağrısı geçişi ileride assembly katmanına eklenecek. Süreçler,
-dosyalar, yükleyiciler ve uyumluluk için ana dil Goose.
+Harici programlar `arch/x86_64/application.S` üzerinden `syscall` kullanır.
+Yükleme, sayfa politikası ve çağrı seçimi Goose içinde kalır.
 
 ## Dil sınırı
 
@@ -85,11 +91,12 @@ alanı kullanmaz (`-mno-red-zone`). `_start` yükleyicinin giriş noktasıdır.
 
 | Giriş | Girdi | Dönüş | Korunan | Yığın | Yan etki ve denetim |
 | --- | --- | --- | --- | --- | --- |
-| `_start` | EAX imza, EBX fiziksel Multiboot bilgi adresi | Dönmez | Yok | Gelen yığına güvenmez, çağrıdan önce 16’ya hizalar | GDT, sayfalama, uzun mod, IF ve DF sıfır. EBX sıfırla genişletilip `boot_info` içine kaydedilir |
+| `_start` | EAX imza, EBX fiziksel Multiboot bilgi adresi | Dönmez | Yok | Gelen yığına güvenmez, çağrıdan önce 16’ya hizalar | GDT, WP, NX ve uzun mod. NX yoksa EAX 0xe401 ile durur. IF ve DF sıfır. EBX sıfırla genişletilip `boot_info` içine kaydedilir |
 | `stop_boot` | EDI kod | Dönmez, EAX kodu taşır | Yok | Normal, yığına dokunmaz | Kesmeleri kapatır ve bekler. ABI testi kodu okur |
+| `__stack_chk_fail` | Yok | Dönmez | Yok | Normal, yığını kullanmaz | GCC yığın denetimi başarısız olursa `stop_boot` üzerinden EAX 0xe501 ile durur |
 | `serial_init` | Yok | Yok | Kalıcı | Normal | COM1, 115200 8N1, kesmesiz FIFO. ABI testi böleni, biçimi, kesme ayarını ve IIR üzerinden FIFO durumunu okur |
 | `serial_write` | DIL bayt | Yok | Kalıcı | Normal | COM1 hazır olunca bir bayt yazar. QEMU, `serial_write_str` içinden gelenler dahil her girişin RSP değerini denetler |
-| `serial_write_str` | RDI adres, RSI negatif olmayan uzunluk | Yok | Kalıcı | Normal | Tam uzunluk kadar yazar. Sıfır uzunlukta bellek okumaz. ABI testi gömülü sıfırı da sınar |
+| `serial_write_str` | RDI adres, RSI negatif olmayan uzunluk | Yok | Kalıcı | Normal | Tam uzunluk kadar yazar. Sıfır uzunlukta veya bitiş adresi taştığında bellek okumaz. ABI testi gömülü sıfırı da sınar |
 | `context_init` | RDI taban, RSI boy, RDX yuva, RCX görev RSP’sinin kayıt adresi, R8 açılış RSP’sinin kayıt adresi | RAX ilk RSP | Kalıcı | Normal, hedef yığın **en az 80 bayt**, tepesi 16 bayta hizalı | Yığın ve her iki kayıt adresi (RCX, R8) tüm geçişler boyunca geçerli ve yazılabilir kalmalıdır. İlk çerçeveyi kurar, sayacı sıfırlar |
 | `context_switch` | RDI eski RSP’nin yazılacağı adres, RSI yeni RSP | Hedefte `ret`, sonuç yok | Her bağlamın kalıcı kümesi | Normal, kayıtlı RSP’nin 16’ya bölümünden kalan 8 | Altı yazmacı saklar, RSP’yi değiştirir. ABI testi açılış, A ve B için farklı 64 bit değerleri her dönüşte denetler |
 | `kernel_entry` (yalnız ABI ikilisi) | EDI imza | Dönmez | Yok | Normal | Yazmaçları ve çağrıları sınar. FIFO etkin değilse `0xbad8`, başarıda `0x414249` ile durur |
@@ -104,7 +111,8 @@ alır ve RAX üzerinden seçilen bağlamın RSP’sini verir. Test girişleri ya
 
 | Giriş | Girdi | Dönüş | Korunan | Yığın | Yan etki ve denetim |
 | --- | --- | --- | --- | --- | --- |
-| `irq_probe` | Yok | EAX 0 veya hata | Kalıcı | Normal | IF kapalı girer ve çıkar. IDT, PIC ve PIT kurulur, dönüşler ve maske sınanır |
+| `idt_init` | Yok | Yok | Kalıcı | Normal | IF kapalıyken 256 kapıyı kurar. Vektör 8 için IST1, yalnız 128 için DPL3 seçer ve IDT’yi yükler |
+| `irq_probe` | Yok | EAX 0 veya hata | Kalıcı | Normal | IF kapalı girer ve çıkar. PIC ve PIT kurulur, dönüşler ve maske sınanır |
 | `timer_gate` | EDI 0 kapat, diğer değerler aç | Yok | Kalıcı ve IF | Normal | Ana PIC üzerindeki IRQ0 maskesini değiştirir |
 | `.Lvec0…255`, `.Lcommon`, `irq_resume` | İşlemci çerçevesi, varsa hata kodu | Seçilen bağlamda `iretq` | Hedefin 15 genel yazmacı ve işlemci çerçevesi | Donanım 16’ya hizalar, ortak girişte toplam 176 bayt | DF temizlenir, IRQ0 sayılır ve PIC’e bildirilir. Beklenmeyen çekirdek hatası durdurur |
 | `avis_irq` (Goose) | RDI çerçeve, RSI 22, RDX çerçeve adresi, RCX sayaç, R8 CR2 | RAX hedef adresi, 0 ölümcül hata | Kalıcı | Normal | Olayı işler ve hangi yığından dönüleceğini seçer |
@@ -113,12 +121,22 @@ alır ve RAX üzerinden seçilen bağlamın RSP’sini verir. Test girişleri ya
 | `seed_irq` | RDI yuva 0 veya 1 | RAX ilk çerçeve | Kalıcı | Normal | BSS’de sıfırla başlayan 8 KiB yığını, korumayı ve ilk dönüşü hazırlar |
 | `record_frame` | RDI 0…5, RSI adres, RDX 22 | Yok | Kalıcı | Normal | Kesme kaydını `irq_history` içine kopyalar |
 | `irq_thread` | R15 görev etiketi, R12 ve R13 sıfır | Çağrıya dönmez | Durumunu kesme yolu saklar | İlk RSP 16’ya hizalı | İki sayacı artırır, tutarsızlıkta veya sınırda durur |
-| `vm_init` | Yok | EAX 0 veya `0xe401` | Kalıcı | Normal | NX, yazma koruması, 4 KiB eşlemeler, TSS ve INT 128 kapısı |
-| `vm_pages` | RDI yuva, RSI sahipli 7 fiziksel adresin dizisi, RDX 0 kur veya 1 kaldır | EAX 0 veya `0xe402` | Kalıcı | Normal | Çekirdek CR3’ünde geçici eşleme, silme, tablo kurma veya inceleme kopyası |
+| `vm_init` | Yok | EAX 0 | Kalıcı | Normal | TSS ve acil yığın adresini kurar. `idt_init` çağırır |
+| `vm_pages` | RDI yuva, RSI sahipli 7 fiziksel adresin dizisi, RDX 0 kur, 1 kaldır, 2 desenle doldur. RCX deney numarası | EAX 0 veya `0xe402` | Kalıcı | Normal | Çekirdek CR3’ünde geçici eşleme, silme, tablo kurma veya inceleme kopyası |
 | `vm_enter` | RDI yuva, RSI fiziksel kök | RAX dönüş çerçevesi | Kalıcı | Normal | TSS.RSP0 ve CR3 değişir |
 | `vm_leave` | RDI yuva, RSI kök, RDX çerçeve | RAX özel sayaç veya −1 | Kalıcı | Normal | Kökü, yığını ve korumayı doğrular, çekirdek köküne döner |
 | `user_dispatch` | Yok | Yok | Tüm genel yazmaçlar ve RSP | Normal | INT 49 ile açılış dönüşünü saklar, kullanıcı olayı sonrası geri döner |
-| `user_code` | RDI yuva | Çağrıya dönmez | Yok | Özel RSP 16’ya hizalı | Veri ve yığın sıfırlarını sınar, INT 128 ile ara değer veya çıkış bildirir |
+| `user_code` | RDI yuva, R13 deney numarası | Çağrıya dönmez | Yok | Özel RSP 16’ya hizalı | Veri ve yığın sıfırlarını sınar, INT 128 ile ara değer veya çıkış bildirir |
+| `module_window` | RDI ilk fiziksel bayt, RSI hariç son veya kapatmak için 0 | Yok | Kalıcı | Normal | IF=0, çekirdek PD[2] altında doğrulanmış RAM sayfalarını RO/NX eşler veya kaldırır, CR3 yeniler |
+| `app_seed` | Yok | RAX RDRAND veya TSC örneği | Kalıcı | Normal | CPUID ile desteği sınar, RDRAND yoksa veya başarısızsa RDTSC okur. Kriptografik değildir |
+| `app_get_fs` | Yok | RAX mevcut FS tabanı | Kalıcı | Normal | IA32_FS_BASE okur |
+| `app_set_fs` | RDI denetlenmiş kullanıcı tabanı, ilk girişte 0 veya dönüşte saklı çekirdek tabanı | Yok | Kalıcı | Normal | IA32_FS_BASE yazar |
+| `_start` (harici assembly deneyleri) | Yazmaç argümanı yok | Dönmez | Yok | RSP mod 16 = 0 | Yalnız süreç durumunu değiştirir, çağrı yapar, çıkar veya beklenen hatayı üretir |
+| `app_window` | RDI fiziksel adres dizisi, RSI adet, kapatırken 0 | Yok | Kalıcı | Normal | Çekirdek kökündeki RW/NX tabloyu değiştirir, CR3 yeniler. `brk` içinde gelen kesme ertelenir |
+| `app_run` | RDI ile kök, giriş, kullanıcı RSP, çekirdek tablosu ve yuva | Süreç sonlanınca sonuçsuz döner | Kalıcı | Normal, görev başına 8 KiB korumalı çekirdek yığını | MSR, CR0/3/4, TSS.RSP0, FP ve zamanlayıcıyı kurar. Dönüşte FS ve FP’yi geri alır, yığını siler |
+| `app_syscall` | RAX numara, RDI/RSI/RDX/R10/R8/R9 argümanlar, RCX ve R11 donanım dönüş bilgisi | RAX sonuç veya ölüm | RAX hariç girişteki genel yazmaçlar | İlk itmeden önce RSP0 seçilir, 176 baytlık çerçeve 16’ya hizalı | LSTAR girişi, iç vektör 256, `app_trap` yoluna düşer |
+| `app_trap` | RSP, kaydedilmiş 22 sözcüğün başı | Devam veya `app_run` çağıranına dönüş | Kayıtlı çerçeve veya çağıranın kalıcı kümesi | RSP mod 16 = 0 | Uygulama FP durumunu kaydeder, çekirdek köküne döner, Goose çağrısını ve bekleyen kesmeyi işler |
+| `app_resume`, `irq_restore` | RSP, hedef çerçeve | `iretq` | Çerçevedeki genel yazmaçlar ve işlemci durumu | RSP mod 16 = 0 | İlki FP durumunu ve kullanıcı CR3’ünü yükler, ikincisi ortak dönüşü yürütür |
 
 `vm_*` ve `user_dispatch` IF kapalı çalışır. `irq_thread` ve `user_code`
 doğrudan `iretq` ile başlar. Bunlar ile donanım girişleri C işlevi değildir.
@@ -126,7 +144,7 @@ doğrudan `iretq` ile başlar. Bunlar ile donanım girişleri C işlevi değildi
 ## Gönüllü geçiş nasıl çalışır?
 
 1. `avis_boot` COM1’i açar. `prepare_boot` imza ve ELF denetiminden sonra
-   16 KiB havuzdan iki ayrı 8 KiB yığın ayırır. A’nın en düşük sekiz baytına
+   24 KiB aralıkta iki ayrı 8 KiB yığın ayırır. A’nın en düşük sekiz baytına
    `0xa5`, B’ninkilere `0xa6` yazar. Yığınlar düşük adreslere doğru büyür.
 2. `context_init` her yığın için ilk dönüşü hazırlar. `T` yığının hemen
    sonrasındaki adres, `S = T - 72` kayıtlı RSP’dir. İlk çerçeve için
@@ -170,7 +188,8 @@ bozulmayı saptayabilir ama taşmayı önlemez.
 
 Tek işlemcili `pc-i440fx-11.1` profilinde iki 8259 PIC ve PIT zaten var.
 Tek periyodik kaynak için ACPI tablolarını ayrıştırmak veya APIC kurmak
-gerekmiyor. `irq_probe` 256 kapılı IDT’yi yükler, INT3 ile dönüşü sınar,
+gerekmiyor. `vm_init` Goose başlamadan TSS ve IDT’yi kurar.
+`irq_probe` INT3 ile dönüşü sınar,
 PIC tabanlarını 32 ve 40’a taşır. PIT kanal 0, kip 2 ve 11932 böleniyle
 yaklaşık 100 Hz üretir. Yalnız IRQ0 açılır. Kapatmak, PIC’te bu hattı
 maskelemektir. PIT saymaya devam eder.
@@ -186,8 +205,9 @@ maskelemektir. PIT saymaya devam eder.
    numaralı hata girişleri işlemcinin hata kodunu kullanır. Diğerlerinde
    assembly sıfır ekler. Böylece `avis_irq` her seferinde 22 sözcük görür.
 2. Kapı IF’yi kapatır. Ortak yol DF’yi temizler ve genel yazmaçları saklar.
-   IRQ0 için sayacı artırıp PIC’e alındı bildirimi gönderir. IDT kurulduktan
-   sonra Goose’a giren yollar `goose_active` bayrağını çağrı boyunca tutar.
+   IRQ0 sayacı üst sınırdaysa durur. Aksi halde sayacı artırıp PIC’e
+   alındı bildirimi gönderir. Kesme kabul eden Goose çağrıları
+   `goose_active` bayrağını çağrı boyunca tutar.
    Etkin çağrıda IRQ0 yalnızca bekleme bitini de kurup aynı bağlama döner.
    Eşzamanlı bir çekirdek hatasında iç içe çağrı yapılmadan durulur.
 3. Dört kesmeden sonra iki PIT yenilenmesi boyunca IF açık ve IRQ0 maskelidir.
@@ -195,18 +215,22 @@ maskelemektir. PIT saymaya devam eder.
    alır. Sayaç 6 olur. Dış çağrı döndükten sonra `preempt_probe` tek bekleme
    bitini tüketir ve INT 48 ile açılış çerçevesini saklatır.
 4. Goose iki ayrı korumalı yığın hazırlatır ve A’yı seçer. İki döngü gönüllü
-   devir yapmaz. Her birinin R12 ve R13 sayaçları ilerler. Goose altı IRQ’da
+   devir yapmaz. Her birinin R12 ve R13 sayaçları ilerler. `iretq` kesme gölgesi
+   oluşturmadığından, IF kapalıyken biriken bir IRQ0 ilk komut çalışmadan hemen
+   teslim edilebilir; Goose bu donanım kesmesini sayıp aynı çerçeveye bir kez
+   ilerleme hakkı tanır, üst üste iki ilerlemesiz kesmede `0xe120` ile durur.
+   Altı verimli dilimde Goose
    kesilen yığının adresini kaydeder, önceki ilerlemeyi denetler ve sırayla
    diğer yığını, en son açılış yığınını seçer. Assembly seçilen RSP’yi yükler,
    15 yazmacı alır, vektör ve hata kodunu atar. `iretq` aynı bağlamın RIP,
    RFLAGS ve yığınını geri yükler.
 
-Derleme `-mgeneral-regs-only` kullanır. Kayan nokta ve SIMD durumu saklanmaz.
-Kullanıcı uygulaması aşamasında bu durum ayrıca doğrulanmalıdır.
+Çekirdek `-mgeneral-regs-only` ile derlenir. Yerleşik görevler FP kullanmaz.
+Harici uygulamanın x87 ve SSE2 durumunu aşağıdaki giriş ve dönüş yolu saklar.
 
 ## Fiziksel çerçeveler
 
-İlk 2 MiB geçici olarak bire bir eşlenir. `boot_info` ve başvurulan her
+İlk 2 MiB’de koruma sayfaları dışında sanal ve fiziksel adres aynıdır. `boot_info` ve başvurulan her
 tablo okunmadan önce adres ve uzunluk `[0x500, 0x9fc00)` veya
 `[bss_end, 0x200000)` içine sığmalıdır. Metinler en çok 4096 bayt taranır.
 Harita bayrağı yoksa, alan eşlenmemişse, ek tablo türü desteklenmiyorsa,
@@ -215,36 +239,495 @@ içeriği okunmaz. Tanımlayıcıdan fiziksel sınırları alınır.
 
 `src/pages.goose` yalnız tür 1 aralıklarına bütünüyle giren 4 KiB sayfaları
 işaretler. İkinci geçişte diğer kayıtların tek bayt bile değdiği sayfaları
-çıkarır. İlk 2 MiB ve modüllerin kapladığı tüm çerçeveler ayrılmış kalır.
+çıkarır. İlk 2 MiB ve kabul penceresi içindeki modül sayfaları ayrılmış kalır.
+Dosya modülü olmadan 4 MiB, fs, dyn ve tmp profillerinde 8 MiB üstüne taşan bir tanımlayıcı kalan RAM’i ayırmaz ve yüklenmez.
 Böylece yükleyici verileri, çekirdek, sabit yığınlar, ilk sayfa tabloları ve
 `page_state` korunur. 512 MiB’ye kadar her sayfanın bir durum baytı vardır
 (0 ayrılmış, 1 boş, 2 kullanımda). Daha yüksek adresler kullanılmaz.
 `take_page` tükenince 0 verir. `give_page` hizasız, aralık dışı, ayrılmış
 veya zaten boş adresleri reddeder, arama konumunu gerekirse geri taşır.
-`src/memory.goose` küçük nesne ve yığınlar için 16 KiB sabit havuzdan
-16 bayt hizalı alan verir. Bu açılışta havuzu ilk iki yığın doldurur.
+`src/memory.goose` küçük nesne ve yığınlar için 16 bayt hizalı alan verir.
+İki 8 KiB yığın ve aralarındaki eşlenmeyen 8 KiB, 24 KiB yer kaplar.
+İkinci yığının başlangıcı için ayırıcı bu boşluğu atlar.
 
 ## Kullanıcı görevleri ve hata sınırı
 
-1. `vm_init` NX desteğini doğrular, EFER.NXE ve CR0.WP’yi açar. İlk büyük
-   sayfa yerine yalnız çekirdeğin eriştiği 512 küçük sayfa kurar. Kod RX,
-   salt okunur veri R/NX, yazılabilir bellek RW/NX olur. NX yürütmeyi yasaklar.
-2. Goose görev başına dört tablo ve üç içerik çerçevesi alır. Açılış CR3’ünde
-   `0x200000` konumundaki geçici RW/NX penceresiyle yedisi de sıfırlanır,
-   okunup doğrulanır ve hazırlanır. Kullanıcıya dönmeden pencere kaldırılır,
-   CR3 yeniden yüklenir. İki kökte de düşük çekirdek dalı ayrıcalıklıdır.
-3. İki görevde de `0x40000000` kod (RX), `0x40001000` veri (RW/NX),
-   `0x40002000` eşlenmemiş boşluk, `0x40003000` yığın (RW/NX) olur.
-   INT 49 olayında Goose kendi seçtiği görev için CR3 ve TSS.RSP0 yükletir.
-   `iretq` kullanıcı koduna CS `0x23` ve SS `0x1b` ile döner. Bu deneyde
-   zamanlayıcı maskelidir. INT 128 dışındaki kapılar kullanıcı çağrısına kapalıdır.
-4. A 42 ve B 1 yazar. INT 128’de her görev kendi 8 KiB çekirdek yığınına
-   döner. Yeniden başladıklarında yığınlarındaki değerle özel veriyi karşılaştırırlar.
-   A koduna yazmaya çalışır. Sayfa hatası 14, kod 7 ve CR2 `0x40000000`
-   yalnız A’yı sonlandırır. Hatanın beklenmeyen bir türü de testi başarısız
-   kılar. B kendi sayacını 2’ye yükseltir ve çıkışını bildirir.
-5. `vm_leave` çekirdek köküne, ortak dönüş de açılış yığınına geçer.
-   `avis_reap` biten görevin tablolarını test için kopyalatır, yedi sayfayı
-   silip bir kez iade eder ve adreslerini temizler. Sabit çekirdek dönüş
-   yığınları silinir ve yeniden kullanıma hazır kalır. Bunlar fiziksel
-   ayırıcının serbest listesine girmez.
+1. `_start` sayfalama başlarken CR0.WP ve EFER.NXE’yi etkinleştirir.
+   İlk 2 MiB için tek bir 512 girişli tablo kurar. `.text` RX, `.rodata`
+   R/NX, yazılabilir veri ve yığınlar RW/NX olur. WP çekirdek yazmalarında
+   da salt okunur izinleri uygular. NX yürütmeyi engeller. NX yoksa açılış durur.
+2. Her yuvaya dört tablo, kod, veri ve yığın için yedi çerçeve ayrılır.
+   Yerleşik deneyde önce ayrı bir sahip yedisini de `0xa55aa55aa55aa55a`
+   deseniyle doldurur. Goose iade eder, yeniden alır ve fiziksel adresleri
+   karşılaştırır. `vm_pages` eski deseni doğrular, siler ve 3.584 sözcüğün
+   tümünün sıfır olduğunu denetler. Tablolar ve kod bundan sonra kurulur.
+   Kullanıcıya geçmeden önce `0x200000` konumundaki geçici RW/NX penceresi
+   kaldırılır, CR3 yenilenir. İki kökün çekirdek dalı ayrıcalıklıdır.
+3. Her kullanıcı kökünde `0x40000000` kod (RX), `0x40001000` veri (RW/NX),
+   `0x40003000` yığındır (RW/NX). Alt ve üst komşular `0x40002000` ve
+   `0x40004000` eşlenmez. INT 49 ile Goose görevi seçer. Assembly CR3 ve
+   TSS.RSP0’ı kurar. İlk `iretq` için CS `0x23`, SS `0x1b`, IOPL 0’dır.
+   İlk genel yazmaçlar yuva ve deney numarası dışında sıfırdır. Zamanlayıcı
+   maskelidir. Kullanıcıya açık tek yazılım kapısı INT 128’dir.
+4. A ve B veri ile yığının sıfır olduğunu denetler, aynı sanal adrese
+   sırasıyla 42 ve 1 yazar. INT 128 üzerinden çekirdeğe dönüp devam
+   ettiklerinde CF, DF ve özel sayaçlarını sınarlar. A her deneyde farklı
+   bir ihlal yapar. Goose sayfa hatasında hata kodunu ve CR2’yi, ayrıcalık
+   hatasında vektör ve hata kodunu denetler. A’ya dönülmez. B kendi sayacını
+   2’ye yükseltip çıkar. Beklenmeyen sonuç test hatasıdır.
+5. `vm_leave` çekirdek köküne, ortak dönüş açılış yığınına geçer.
+   `avis_reap` biten görevin dört tablosunu yalnız testçinin okuyacağı
+   çekirdek alanına kopyalatır. Yedi çerçeveyi ve sabit çekirdek dönüş
+   yığınını siler. Çerçeveleri iade eder, her biri için ikinci iadenin
+   reddedildiğini doğrular. Sabit yığınlar fiziksel ayırıcıya girmez.
+
+## Yığınlar, hatalar ve derleme
+
+Açılış, iki gönüllü görev, iki zamanlayıcı görevi, iki kullanıcı dönüşü ve
+acil durum için sekiz çekirdek yığını vardır. Açılış yığını 24 KiB, diğerleri 8 KiB. Her yığının
+yuvasında ilk ve son 4 KiB sayfaları eşlenmez. Böylece bir yuvanın
+taşması komşu yığına doğrudan yazamaz. Yığın hasarında ikinci bir hata
+oluşursa işlemci vektör 8 için TSS.IST1 üzerinden ayrı acil yığına geçer.
+Sınırın ötesine tek sıçramayla yapılan her yazmayı engelleme iddiası yoktur.
+
+Beklenen INT3 yalnız açılış denemesinin kendi dönüş adresinde kabul edilir.
+Beklenmeyen çekirdek istisnası tekrar Goose’a girmez. `stop_boot` IF ve
+DF’yi temizleyip `0xe100 | vektör` ile durur. Günlüğe adres, yazmaç ya da
+kullanıcı belleği basılmaz. QMP ve GDB yalnız güvenilen test makinesindedir.
+
+GCC hem Goose çıktısını hem C köprüsünü `-fstack-protector-all`,
+`-mstack-protector-guard=global`, `-fstack-clash-protection`,
+`-fno-strict-overflow`, `-mno-red-zone` ve `-mgeneral-regs-only` ile derler.
+İlk C çağrısından önce RDTSC ile değişken bir yığın koruma değeri kurulur.
+Bu değer tahmin edilebilir, güvenilir rastgele sayı üretimi henüz yoktur.
+Assembly’ye derleyici koruması eklenmez. Bu sınırda 16 bayt çağrı hizası,
+kalıcı yazmaçlar, yığın sayfaları ve gerçek dönüş çerçevesi
+[ayrıca sınanır](TESTING.md).
+
+## Aşama 3’e giriş · Harici statik ELF64
+
+`-append avis-run` ile açılış denetimlerinden sonra bir veya iki Multiboot v1
+modülü sırayla çalışır. Aynı anda tek süreç yaşar. `entry.c` üretilen Goose
+ABI’sinin istediği sınırlı `sl_u8` pencere dilimini iletir ve `avis_load`,
+`app_run`, `avis_release` adımlarını iç içe geçmeden çağırır.
+[Referans program](../tests/progs/hello-libc.c) gerçek GCC ve statik glibc
+başlangıcını çalıştırmak için C ile yazıldı. Çekirdeğe libc bağlanmaz.
+
+Multiboot üst verileri ilk 2 MiB içindedir. Statik kipte her dosya çekirdek sonundan
+itibaren, sonu en fazla `0x400000` olacak şekilde boş ve kullanılabilir RAM
+sayfalarına sığmalıdır. Harita denetimi modül sayfalarını ayırmadan önce
+yapılır. İmge en çok 1 MiB’dir. Doğrulanmış dosyayı örten sayfalar yalnız
+çekirdek kökünde `0x400000` tabanlı RO/NX pencerede açılır. Goose ilk sayfa
+içi konumu ve tam uzunluğu kullanır. Pencere ret veya başarıda kapatılır.
+Bu sanal adresin kullanıcı kökündeki anlamı bağımsızdır.
+
+### Doğrulama ve adres alanı
+
+1. [Yükleyici](../src/loader.goose) dosyayı bayt diliminden küçük endian
+   okur. 64 baytlık başlık, iki sürüm alanı, sınıf, mimari ve tür doğrulanır.
+   Yalnız x86-64 `ET_EXEC` kabul edilir. En fazla 32 adet 56 baytlık program
+   başlığı vardır. Dosya ve bellek toplamları taşmaya karşı toplanmadan
+   önce sınanır. `PT_INTERP`, `PT_DYNAMIC` ve yürütülebilir
+   `PT_GNU_STACK` reddedilir.
+2. [ELF program başlıkları](https://refspecs.linuxfoundation.org/elf/gabi4+/ch5.pheader.html)
+   içindeki her yükün dosya boyu bellek boyunu aşamaz. Bu profil pozitif
+   ikinin kuvveti hizalama, eşit adres ve konum kalanları, okunabilir
+   segmentler ve sayfa düzeyinde ayrıklık ister. x86 sayfa izinleriyle
+   yalnız yazma veya yalnız çalıştırma sunulmaz. W+X ve bilinmeyen yük bayrakları reddedilir. Giriş,
+   yürütülebilir bir segmentin yuvarlanmamış bellek aralığında olmalıdır.
+3. Tek, boş olmayan `PT_TLS` için dosya boyu bellek boyunu aşamaz.
+   Dosya ve kullanıcı aralıkları taşamaz. Hizalama 1..4096 içinde ikinin
+   kuvvetidir ve adres ile dosya kalanı aynıdır. Bellek alanı tek bir
+   yükün içindedir, başlangıç verileri aynı dosya baytlarına karşılık gelir.
+   glibc TLS örneğini kurar ve FS tabanını bildirir. `.tbss` sıfırları bu
+   örnekte denetlenir. Şablondan sonraki adresler `.init_array` ile
+   paylaşılabildiğinden oraya sıfır yazılmaz. Tek `GNU_RELRO` alanı boş
+   olamaz, taşmadan yazılabilir bir yüke sığmalıdır. Başlangıçtan sonra
+   glibc `mprotect` ile sayfaları gerçekten salt okunur yapar.
+   `GNU_PROPERTY`, `NOTE` ve `SFRAME` eşleme oluşturmaz.
+4. [Kuruluş](../src/application.goose) gereken tabloları sayar.
+   Referansın 1 + 127 + 53 + 12 = 193 yük sayfasını kapsayan en küçük
+   ikinin kuvveti 256’dır. Başlangıç bütçesi 3 üst tablo + 2 alt tablo
+   + gerekirse 1 başlık kopyası + 16 yığın + 256 yük = 278 çerçeve.
+   Seyrek yüklerde fazladan tablolar da bu bütçeye sığmalıdır. Olası
+   heap dizin geçişi baştan sayılır. 64 heap sayfasıyla üst sınır
+   342’dir ve çekirdeğin 512 girişli penceresine sığar. Kısmi ayırma geri
+   alınır. Önce çerçeveler sıfırlanır, sonra dosya baytları kopyalanır.
+
+| Sanal aralık, son hariç | Uygulama kökündeki izin |
+| --- | --- |
+| `0 .. 0x200000` | Çekirdek dalı, yalnız ayrıcalıklı erişim. Önceki korumalar geçerli |
+| `0x200000 .. 0x400000` | Kapalı. Yalnız çekirdek kökünde bu süreç için ayrılan fiziksel sayfalara RW/NX pencere |
+| `0x400000 .. 0x3fe00000` | `PT_LOAD` sayfaları RX, R/NX veya RW/NX. Heap ilk eşlemede RW/NX |
+| `0x3fe00000 .. 0x3fe01000` | Başlık tablosu bir yükte bütünüyle yoksa özel R/NX kopyası |
+| `0x3ffef000 .. 0x3ffff000` | 16 sayfa RW/NX kullanıcı yığını. Hemen alt ve üst sayfalar kapalı |
+
+Diğer kullanıcı adresleri eşlenmez. RSP yığın sonundan 400 bayt aşağıda,
+16’ya hizalıdır. `argc` ardından modülün en çok 63 baytlık dosya adı
+(örneğin `hello-libc`), isteğe bağlı `42` için işaretçiler, `argv` sonu
+ve boş `envp` için iki sıfır gelir. Yardımcı çiftler sırayla `AT_PAGESZ`,
+`AT_ENTRY`, `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_RANDOM` (16 bayt,
+iki app_seed örneği), `AT_HWCAP=0x07000001`, `AT_UID`,
+`AT_EUID`, `AT_GID`, `AT_EGID` (dördü de 1000), `AT_SECURE=0`,
+`AT_CLKTCK=100`, `AT_EXECFN` (dosya adı) ve `AT_NULL` değerleridir.
+İlk `iretq` için CS=0x23, SS=0x1b ve RFLAGS=0x202 olur.
+
+### FP ve TLS
+
+`app_run` çekirdeğin CR0 ve CR4 değerlerini saklar. EM ve TS temizlenir,
+OSFXSR ile OSXMMEXCPT açılır, OSXSAVE kapatılır. Çekirdek ile tek etkin
+uygulamanın ayrı, 16 bayta hizalı 512 baytlık `FXSAVE64` alanları vardır.
+Başlangıçta FS tabanı ve XMM0..15 sıfır, x87 boş, CW=0x037f ve MXCSR=0x1f80
+olur. Kullanıcıdan gelen kesme veya çağrıda `app_trap` durumu saklayıp
+temiz FP durumunu yükler. `avis_app_event` son iki dilimini yığından alır.
+İç kesme Goose’a yeniden girmez. `app_resume` her dönüşte `FXRSTOR64`
+uygular. Çıkışta çekirdek FS ve FP durumu geri gelir, iki kayıt alanı
+silinir ve CR4 ile CR0 eski değerlerine döner. AVX ve XSAVE kullanılmaz.
+
+### Sistem çağrısı ve yaşam döngüsü
+
+Tek CPU’lu QEMU profilinde her yuva kendi 8 KiB çekirdek yığınını kullanır.
+`app_run` EFER.SCE, STAR=0x0010000800000000, LSTAR=`app_syscall` ve
+FMASK=0x47700 kurar. [SYSCALL](https://www.felixcloutier.com/x86/syscall)
+dönüş adresini RCX’e, bayrakları R11’e koyar. Bu ikisinin komuttan önceki
+değerleri korunmaz. Assembly girişindeki değerler RAX dışında aynen
+geri yüklenir. Kullanıcı RSP’sine yazmadan önce TSS.RSP0 seçilir.
+Çekirdek kökünde çalışan Goose’a 22 sözcüklük kesme biçimi iletilir.
+Dönüş `sysret` yerine ortak `iretq` yolunu kullanır. INT 128 bu programlar
+için bir sistem çağrısı değildir.
+
+[Goose dağıtıcısı](../src/syscall.goose) bilinmeyen numaralara −38
+(ENOSYS) döndürür. `write` sırasıyla 1/2 dışındaki
+tanıtıcıyı −9 (EBADF), sıfır boyu 0, işaretli 64 bitin pozitif sınırını
+aşan boyu −22 (EINVAL) ile yanıtlar. Aralık dışı, taşan veya okunamayan
+tampon −14 (EFAULT) verir. Önce aralığın dokunduğu **her** sayfanın
+tablo zinciri, kullanıcı izni ve çerçeve sahipliği doğrulanır. İkinci
+geçişte çeviri yeniden yapılır. Kullanıcı adresi doğrudan okunmaz.
+Ayrıcalıklı pencereden en çok 256 bayt ve sayfa sonuna kadar kopyalanır.
+COM1’e yazılan ara tampon temizlenir. Sonuç yazılan bayt sayısıdır.
+
+Yazılacak kullanıcı belleği de kopya öncesi tüm sayfalarıyla ve yazma
+izniyle denetlenir. Aşağıdaki davranışlar bu tek süreç profiliyle sınırlıdır.
+
+| Numara ve ad | İşlem |
+| --- | --- |
+| 5 `fstat` | 1 ve 2 için sıfırlanmış 144 baytta nlink=1, S_IFCHR ve 0620, blok=4096. AVFS dosyaları aşağıda, geçersiz fd için EBADF |
+| 10 `mprotect` | Hizalı başlangıç, pozitif boy, tam aralık ön denetimi. Okuma kalır, yalnız W veya X kaldırılabilir. W+X, çekirdek alanı ve yetki artışı EPERM. CR3 dönüşte yenilenir |
+| 12 `brk` | Son yükün bitiminden sonraki ilk hizalı adres tabandır. Sıfır, sınır dışı veya ayırma hatasında eski son döner. En çok 64 sayfa (gözlenen 34’ün üst ikinin kuvveti), başlık alanına girmez. Yeni sayfalar sıfır ve NX. Küçülmede tam sayfalar kaldırılıp silinir ve ikinci iade reddedilir. Koruma ilk eşlenmemiş sayfada başlar |
+| 158 `arch_prctl` | SET_FS için kullanıcı aralığı ve eşleme şarttır. GET_FS sekiz bayt yazar. Diğer kodlar EINVAL |
+| 218 `set_tid_address` | Yazılabilir dört bayt, tek görev kimliği 1 |
+| 267 `readlinkat` | AT_FDCWD ve `/proc/self/exe` için hedefi denetler, procfs bulunmadığından ENOENT döner. Başka yol da bulunmaz |
+| 273 `set_robust_list` | 24 bayt okunabilir başlık kaydı. TID ve liste adresleri çıkışta unutulur. Futex işlemi yok |
+| 302 `prlimit64` | PID 0 veya 1, değişiklik yok. STACK=65536, NOFILE=3. İki sınır aynı, yazılabilir 16 bayt gerekir |
+| 318 `getrandom` | 0..16 bayt, bayrak 0 veya 1. RDRAND veya TSC başlangıç verisi, kriptografik değildir |
+| 334 `rseq` ve 16 `ioctl` | ENOSYS, glibc çalışmaya devam eder |
+
+Çağrı sırasında kesmeler ancak tam çerçeve ve `goose_active` hazır olunca
+açılır. IRQ0 sayacı artırır, PIC’e bildirim gönderir ve tek bekleme bitini
+kurar. Çağrı bitince IF kapanır. Çağrı sonucunu taşıyan çerçeve hazır
+olduğunda bekleyen bit bir kez tüketilir. Hem doğrudan kullanıcı kesmesi
+hem ertelenen kesme `avis_deadline` içinde ailenin 100 kesmelik ortak
+bütçesini denetler. Süre kaldıysa ve çağrıyı başlatan görev hâlâ seçiliyse
+sıra bir sonraki çalışabilir göreve geçer. Bekleme, çıkış ya da engellenen
+G/Ç zaten görev değiştirdiyse yeni görevin dilimi tüketilmez. Üst süreç
+`wait4` ile beklemeye girdiğinde henüz çalışmamış çocukları ilk turda
+önceliklidir. Uzun bir çağrı yarıda kesilmez. Gerçek zaman garantisi yoktur.
+
+`exit` (60) ve `exit_group` (231) düşük sekiz biti saklar ve görevi ölü işaretler. Kullanıcı hatası
+yalnız o görevi sonlandırır. İki yol da ana köke ve açılış yığınına döner.
+Zamanlayıcı maskelenir, SCE kapatılır ve çekirdek dönüş yığını silinir.
+Goose tüm çerçeveleri temizleyip sıfır olduklarını denetler, pencereyi
+kapatır ve her iadenin ardından ikincisinin reddini sınar. Sürece ait açık
+dosya tanıtıcıları temizlenir. Sonuç COM1’de raporlanır. Bekleyen modül varsa baştan yüklenir.
+
+## AVFS sürüm 1
+
+`-append "avis-run fs line" -initrd build/root.avfs,build/hello-read,build/hello-read`
+ilk modülü veri olarak ayırır. Ardından bir veya iki ELF çalışır. Fiziksel
+üst sınır 8 MiB olur. İlk modül RAM ve uzunluk denetiminden sonra
+yalnız ana kökte 8 MiB adresine RO/NX eşlenir. Bağlanamayan imaj için
+AVFS REJECT yazılır ve bu kuyruk kapatılır. Büyük ve geçersiz fs modülünde ELF REJECT 33 üretilir. Host yolu açılmaz.
+
+Küçük uçlu başlık AVFS, u32 sürüm ve u32 kayıt sayısı içerir.
+[Okuyucu](../src/files.goose) kök dışındaki her kayıt için sırayla
+u32 ebeveyn, tür (1 dosya, 2 dizin, 3 bağlantı, 5 çalıştırılabilir dosya), ad boyu, veri boyu
+ve 64 bayt ad alır. Kayıtların ardından aynı sırada bitişik veriler
+gelir. Klasik AVFS için 1 MiB ve yedi kayıt, daha büyük veya dyn
+imajları için 4 MiB ve 32 kayıt üst sınırdır. Modülün ikinci kopyası
+oluşturulmaz. Kök 0'dır. Ebeveyn daha önce tanımlanmış bir dizindir.
+Yol son NUL hariç en çok 1024 bayt, bileşen en çok 255 bayttır.
+Kullanıcıdan bir sayfalık geçici tampona alınır. Bağlantı izleme
+40 adımda durur. Her süreç 32 tanıtıcıya sahiptir. 0–2 konsola
+ayrılır. Kalan 29 yuva kapanışta veya süreç bitişinde temizlenir. O_RDONLY,
+O_DIRECTORY ve O_CLOEXEC kabul edilir. Yalnız okuma profilinde dosya
+modu 0644, dizin modu 0555, bildirim bloğu 4 KiB olur. SEEK_SET,
+CUR ve END sonucunun üst sınırı 2^63−2'dir. Çalışma dizini köktür.
+İzin değişimi ve yazma yoktur. Eski modülsüz profil NOFILE=3 kalır.
+
+| Assembly | Girdi | Dönüş | Korunan | Hizalama | Etki |
+| --- | --- | --- | --- | --- | --- |
+| fs_window | RDI 1 açar, 0 kapatır | yok | RBX, RBP, R12–15, RSP | girişte RSP mod 16 = 8 | Modül tablosunu kopyalar veya siler, PD[4–5] ve CR3 güncellenir |
+
+## Özel bellek eşlemeleri
+
+[Goose uygulaması](../src/vma.goose) 9, 10 ve 11 numaralı çağrılar için
+0x20000000 tabanından başlayarak 4096 özel sayfa (16 MiB) yönetir.
+İlk uygun boş aralık seçilir. Her 512 sayfa için bir donanım tablosu ve
+bir kayıt çerçevesi ihtiyaç oldukça ayrılır. Her kayıt fiziksel çerçeve
+ve koruma bitlerini tutar. En çok sekiz grup kullanılır. Son eşlemenin
+iadesinde tablolar da bırakılır. Ayrılamayan çerçeveler için yeni tahsisler
+geri alınır. ELF ile aynı dizin girişini kullanan gruba izin verilmez.
+Dosyanın son sayfası sıfırla doldurulur, sonrasını isteyen
+eşleme reddedilir. MAP_SHARED ve bilinmeyen bayraklar EINVAL alır.
+FIXED yalnız bu alan içinde değiştirir. NOREPLACE çakışırsa EEXIST
+döner. PROT_NONE yaprağı sıfırdır. W+X reddedilir. Kullanıcıya dönüşte
+CR3 yeniden yüklenir. [Köprü](../arch/x86_64/entry.c) 2–32 MiB aralığını
+çekirdek dilimi olarak sunar. 12–30 MiB özel sayfalara erişim,
+30–32 MiB geçici paket dosyaları içindir. Bu alanlar kullanıcı köküne
+çekirdek eşlemesi olarak eklenmez.
+
+| İşlev | Girdi | Dönüş | Korunan | RSP mod 16 | Etki |
+| --- | --- | --- | --- | --- | --- |
+| vm_alias | RDI sıra, RSI fiziksel sayfa veya 0 | yok | RBX, RBP, R12–15, RSP | 8 | Ana PD[6–14], tablo ve CR3 değişir |
+| tmp_alias | RDI sıra, RSI fiziksel sayfa veya 0 | yok | aynı | 8 | Ana PD[15], tablo ve CR3 değişir |
+| vm_zero | RDI çekirdek eşlemesi | yok | aynı | 8 | 4096 bayt siler |
+| vm_clean | RDI çekirdek eşlemesi | RAX temizse 1 | aynı | 8 | 512 sözcük okur |
+
+## Süreç ve çağrı kapısı
+
+[Goose süreç yönetimi](../src/process.goose) her modülü PID 1 olarak başlatır.
+Aynı işlemci üzerindeki süreçler ayrı kullanıcı kökleri kullanır. Bir ailede en
+çok 16 PID vardır. Kaydedilen bir PID 5120 bayttır. Durum, ebeveyn, bekleme
+sonucu, kullanıcı FS tabanı, maske ve sayaçlar ilk 128 bayttadır. 128'de
+22 sözcüklük kesme çerçevesi, 304'te 512 bayt FP, 816'da 32 tanıtıcı,
+1584'te sayfa tablosu indisleri ve 2096'da 342 çerçeve adresi başlar.
+4864'ten sonra özel eşlemelerin grup bilgileri tutulur. Ek üç yuva
+ve bir AD02 kopyasının sığdığı süreç deposu 19 × 5120 + 289 × 512
+yani 245.248 bayttır. Alan çekirdek BSS içindedir. Bu düzen sayfa
+sahipliğini tek işlemciyle ve dinamik çekirdek yığını olmadan takip eder.
+
+| Çağrı | Uygulanan alt küme |
+| --- | --- |
+| 14 rt_sigprocmask | 8 bayt maske. Sinyal teslimi yok |
+| 39 getpid, 110 getppid | Yuva + 1 ve ebeveyn PID |
+| 56 clone, 57 fork | SIGCHLD veya 0x1200011, ayrı sayfaların tam kopyası, çocukta RAX 0. Yeni yığın, CLONE_VM ve CLONE_THREAD reddedilir |
+| 59 execve | AVFS tür 5 veya diskte ya da RAM'de yürütme izinli dosya. Her vektör en çok 16 girdi, dizgiler toplam 2048 bayt |
+| 61 wait4 | Kendi çocuğu veya −1, 0 veya WNOHANG, rusage boş. Normal kod üst baytta, UD alt baytta 4, diğer kullanıcı hatası 11 |
+| 60 exit, 231 exit_group | Çocukta sonuç bırakılır. Kök önce çıkarsa kalan çocukları çekirdek devralır |
+
+PIT kesmesinde sıradaki çalışabilir PID seçilir. Bekleyen süreç çalışmaz.
+Uyanışta durum sözcüğü ebeveynin kendi adres alanına kopyalanır.
+Çocuk çıkınca sayfaları iade edilir. Sonucu beklenene kadar PID yuvası
+tutulur. Yetimleri PID 1, o da çıktıysa çekirdek (PPID 0) devralır.
+PID 1 yuvası aile tamamlanana kadar yeniden kullanılmaz. Çekirdeğin
+devraldığı süreç çıkınca bekleme kaydı da temizlenir. En son süreç
+çıkınca ilk ebeveynin sonucu raporlanır. 100 zamanlayıcı kesmesi bütün modül için ortaktır.
+Kesme Goose çağrısını ortasından keserek başka bir göreve geçmez.
+
+`execve` dizgileri ve vektörleri eski kökten geçici yuvaya alır. Yük
+denetimi ve yeni sayfa tahsisi başarılı olana kadar eski görüntü korunur.
+Başarıda statik auxv yeni programın PHDR, ENTRY ve EXECFN bilgilerini taşır.
+CLOEXEC tanıtıcıları silinir, FS ve FP sıfırlanır, eski sayfalar bırakılır.
+Statik ve dinamik programlarda fork özel eşlemeleri, boşlukları ve PROT_NONE durumunu
+ayrı tablolara kopyalar. Geçici 4605–4607 yuvaları kopyalamada kullanılır.
+Tanıtıcı kaydındaki 16 bit üyelik maskesi aynı açık dosyanın konumunu
+paylaşan süreçleri gösterir. close, CLOEXEC ve çıkış üyeliği bitirir.
+Yeniden açma yeni konum alır. dup yoktur. Kalıcı AD01 kipinde fork
+vardır. Açık nesneyi kaldırma veya üzerine yazacak biçimde yeniden
+adlandırma EBUSY verir. Diskteki çalıştırılabilir dosya da aynı ELF denetiminden geçer.
+
+### Yeni x86-64 girişleri
+
+[Assembly](../arch/x86_64/application.S) ve [C köprüsü](../arch/x86_64/entry.c)
+Goose'a fiziksel sayfa listesini ve süreç deposunu sınırlarıyla sunar.
+C'nin işi derleyicinin kullandığı dilim ABI'sini taşımaktır.
+`app_trap` dönüş çerçevesini korur, kullanıcı FP'sini saklar ve ana köke geçer.
+`avis_app_event` çağrısında RDI/RSI çerçeve ve 22, RDX/RCX 2 MiB başlangıç
+ve 30 MiB uzunluk, R8 geçen kesme sayısıdır. Son iki dilim tam olarak
+yığına gider. Sırayla page_state/131072 ve proc_store/245248 aktarılır.
+Çağrıdan önce RSP 16'nın katıdır. EAX sıfırsa seçilen kullanıcıya dönülür.
+
+Aşağıdaki yapraklar SysV AMD64'e göre RBX, RBP, R12–R15 ve RSP'yi
+korur. Girişte RSP mod 16 değeri 8'dir. Yön bayrağı temizdir.
+
+| İşlev | Girdi | Dönüş ve yan etki |
+| --- | --- | --- |
+| proc_copy | RDI hedef, RSI kaynak | Sonuç yok, 4096 baytı kopyalar |
+| proc_save | RDI hedef | Sonuç yok, saklı FP alanından 512 bayt kopyalar |
+| proc_select | RDI kaynak, RSI kök | Sonuç yok, kullanıcı FP alanı ve dönüş kökü değişir |
+| proc_exec | RDI kök | Sonuç yok, başlangıç FP alanı ve dönüş kökü seçilir |
+| [ata_io](../arch/x86_64/ata.S) | RDI çekirdek tamponu, RSI 0 oku veya 1 yaz, RDX başlangıç, RCX 1–255 sektör | RAX 0 veya −5, LBA sonu en çok 578 (hariç) |
+| [ps2_next](../arch/x86_64/serial.S) | Yok | RAX −1 süre doldu, 0 geçersiz, diğer değer tarama kodu |
+
+## AD01 ve IDE
+
+`avis-run disk` ilk önyüklemede, `avis-run disk read` ikinci önyüklemede
+kullanılır. [AD01](../src/disk.goose) tek bir sayfaya sığar. ATA PIO
+birincil master için LBA 0–7 seçer. Aygıt kesmesi nIEN ile kapalıdır.
+Her bekleme 500.000 sorgu ile sınırlıdır. Yazma sonrası FLUSH gönderilir.
+Seçenek yalnız deneme imajında kullanılmalıdır. İmzaya bakarak gerçek
+donanım ile deneme aygıtı ayırt edilemez.
+
+| Alan | Küçük uçlu yerleşim |
+| --- | --- |
+| Sektör 0 | AD01, sürüm 1, sektör sayısı 8, kök 0 ve tahsis bitleri. 8/10/12 konumlarında 0755, uid ve gid |
+| Sektör 1–7 | 0 tür, 1 ebeveyn, 2 ad uzunluğu, 4 boy, 6 kip, 8 uid, 10 gid, 12 kendi blok numarası, 13 bağlantı sayısı 1 |
+| Kayıt içeriği | 16'dan başlayarak 48 bayt ad, 64'ten itibaren en çok 448 bayt veri. Klasörün verisi boş |
+
+Girdi okunurken ve yazmadan önce kayıtlar doğrulanır. İşlemler aynı
+çekirdek tamponunda sırayla yürür. Süreç uid/gid değerleri 1000'dir.
+Sahip, grup, diğer sırasıyla erişim sınıfı seçilir. Geçiş için x,
+değişiklik için üst dizinde wx gerekir. Başlangıç umask değeri 0022'dir.
+Sembolik bağlantı izleme 40 adımda durur. İsim değişikliğinde hedefin
+yerine geçme kapalı dosyalarla sınırlıdır. Günlük yoktur. Aygıt arızasında
+veya kesinti sonrasında sekiz sektörün birlikte yazılma garantisi yoktur.
+
+Dosya çağrıları 0 read, 1 write, 3 close, 5 fstat, 8 lseek, 74 fsync,
+75 fdatasync, 77 ftruncate, 95 umask, 102/104/107/108 kimlik, 257 openat,
+258 mkdirat, 263 unlinkat, 264 renameat, 266 symlinkat ve 267 readlinkat
+olarak yönlendirilir. Bunların tamamı için genel Linux davranışı doğrulanmadı.
+Desteklenmeyen bayraklar ve dosya türleri için kod yolları sınırlıdır.
+
+## AD02 ve sürüm seçimi
+
+[Sınama imajı](../tests/wide.py) 578 sektör içerir. Her 289 sektörlük
+kopyanın ilk sektörü kök, tahsis haritası, 24. baytta 64 bit sürüm ve
+32. baytta CRC-32 içerir. Denetim toplamı kendi alanı hariç kopyanın
+tamamını kapsar. 1–32. sektörlerde birer düğüm vardır. 64. bayttan sonra
+sekiz adet 16 bitlik dolaylı blok numarası bulunur. Her liste yalnız kendi
+sekiz sektörünü, doğru sırada gösterebilir. 33–288. sektörler 32 nesneye
+4096'şar bayt sağlar.
+
+[Yayınlama](../src/disk.goose) önce etkin olmayan kopyanın düğümlerini
+ve içeriğini yazar. ATA her aktarımın ardından FLUSH uygular. Son olarak
+yeni sürüm ve CRC içeren başlık yazılır. Açılışta her iki kopyanın CRC'si
+ve yapısı sınanır. Geçerli olanların en yenisi kullanılır. İkisi de
+geçersizse EIO döner. Yazma hatasında önbellek geçersiz kılınır. Birden
+fazla sistem çağrısı tek işlem sayılmaz. AD01 biçiminde bu koruma yoktur.
+
+## Yerel soketler
+
+[Yerel aktarım](../src/localnet.goose) yalnız AF_INET ve 127.0.0.1
+içindir. 41 socket, 42 connect, 43 accept, 44 sendto, 45 recvfrom,
+49 bind, 50 listen, 51 getsockname ile 0/1/3 alt kümesi kullanılır.
+Sekiz uç için 576'şar bayt ayrılır. Her uç bir 512 baytlık tampon,
+dinleyici bir bekleyen bağlantı tutar. Akışta alınmayan baytlar kalır.
+Datagramda kalanlar atılır. Ailede EAGAIN durumunda iki baytlık SYSCALL
+komutu kontrol edilip en çok 16 kez sıra diğer sürece bırakılır.
+Kapatma ve aile bitişi tamponları bırakır.
+
+### virtio-net ve iki bağlantı
+
+`avis-run net PORT` modunda yalnız 1024–65535 aralığındaki seçili port
+ve 10.0.2.2 kabul edilir. 10.0.2.15 kaynağı ve 52:54:00:12:34:56 MAC'i
+sabittir. [PCI sürücüsü](../arch/x86_64/virtio.S) sadece 00:05.0
+konumunda 1af4:1000 ve eski tip I/O BAR ile çalışır. Konuk, QEMU'nun
+kullanıcı ağında ana makinenin yerel sunucusuna ulaşır. Dosya ve ağ
+profilleri birleştirilmez. Bu kipte fork, clone ve execve −95 döner.
+
+İki 256 girişli bölünmüş kuyruğun her birinde tanımlayıcılar 0,
+hazır listesi 4096, tüketim listesi 8192 konumundadır. On altı adet
+2048 baytlık alma tamponu ve bir gönderme tamponu yalnız çekirdekte
+eşlenir. Eşzamanlı tek gönderici ve kuyruk sırası için bellek bariyerleri
+kullanılır. Aygıt kesmesi yerine yoklama yapılır. Kapanışta aygıt
+sıfırlanır, PCI komut yazmacı geri yüklenir, halka ve veri silinir.
+
+| SysV AMD64 yaprağı | Argüman | RAX ve yan etki |
+| --- | --- | --- |
+| nic_start | Yok | 0 veya −19, PCI ve kuyrukları ayarlar |
+| nic_send | RDI veri, RSI 14–1514 | 0 veya negatif hata, kopyalar ve gönderir |
+| nic_recv | RDI çekirdek tamponu | Boy, 0 veya −5, kopyalar ve yuvayı geri verir |
+| nic_ticks | Yok | PIT sayacı |
+| nic_stop | Yok | 0, aygıtı ve belleği temizler |
+
+Girişte RSP mod 16 değeri 8'dir. RBX, RBP, R12–15 ve RSP korunur.
+[Goose](../src/wire.goose) disk kipinden ayrı olarak iki bağlantıya
+20 KiB'lık birer tampon ayırır. Her kayıtta protokol, soket sahibi,
+ayrı yerel port, sıra ve onay durumu tutulur. Yerel ve uzak IP ile hedef
+port bu deneyde sabittir. Diğer bağlantıya gelen en çok on çerçeve
+geliş sırasıyla bekletilir. Dolu kuyruk yeni çerçeveyi düşürür.
+Üçüncü bağlantı EBUSY alır. Son bağlantı kapanınca kart durdurulur.
+ARP istek ve yanıtları, IPv4, UDP ve TCP
+başlıkları uzunluk, hedef, protokol ve sağlama toplamına göre incelenir.
+Parçalar ve IP seçenekleri düşürülür. IPv4 UDP'de sıfır sağlama toplamı
+kabul edilir. TCP aktif açılış, sıralı veri, ACK, FIN ve RST alt kümesi
+vardır. Pencere tek bekleyen bölümle sınırlıdır. Tek yazma TCP'de 960,
+UDP'de 1460 bayttır. SYN en çok üç kez gönderilir. Okumada dört tiklik
+bekleme dolarsa onaysız yük en çok iki kez yeniden iletilir. Kayıp
+senaryosu ölçülmedi. Tam kapanış durumları, genel yönlendirme, dışarıdan
+dinleme, SACK, DNS, DHCP, IPv6 ve genel internet desteği yoktur.
+
+## Dinamik yükleme
+
+`avis-run fs` veya `avis-run dyn` ile ilk modül 4 MiB'ye kadar AVFS, sıradakiler en çok
+1 MiB'lik programlardır. Modüller doğrulanmış ve birbiriyle çakışmayan
+RAM'de 8 MiB altında kalır. Ana kökteki geçici modül alanı 4–8 MiB,
+dosya alanı 8–12 MiB'dir. İkisi de salt okunur ve yürütülemez.
+[Yükleyici](../src/loader.goose) ana PIE için [0x400000, 0x8400000),
+ld.so için [0x10000000, 0x18000000) aralığında 4 KiB hizalı birer
+taban kullanır. [prepare_image](../src/application.goose) hem ilk
+yüklemede hem execve sırasında PT_INTERP yolunu ve izinleri kontrol eder. İç içe yorumlayıcı, bütçe aşımı
+ve yazılabilir yürütülebilir bölüm reddedilir. Başlangıç RIP değeri
+yorumlayıcıya gider. Bağlama işini kullanıcı kipindeki gerçek ld.so yapar.
+
+Yığın argc, argv, boş çevre ve yardımcı vektörü taşır. AT_PHDR, PHNUM,
+PHENT ve ENTRY ana programa aittir. AT_BASE yorumlayıcı tabanıdır.
+PAGESZ, RANDOM, HWCAP, UID/EUID/GID/EGID, SECURE, CLKTCK, EXECFN,
+FLAGS ve NULL da yazılır. AT_RANDOM iki app_seed örneği içerir.
+Yığın ve mmap başlangıcı sabittir. Adres çeşitlendirmesinin gücü
+ölçülmedi. Özel sayfalar ortak VMA kurallarına tabidir.
+MAP_DENYWRITE biti yok sayılır. İlk salt okunur kitaplık eşlemesinde
+sıfır ofsetle dosya boyundan en çok 16 sayfa fazla ayrılabilir. Ek
+alan sıfırdır. Bu, genel dosya sonu sinyal davranışını sağlamaz.
+21 access ve 262 newfstatat yalnız bu profilin yol aramalarını karşılar.
+20 writev konsolda en çok 16 vektör ve toplam 65536 baytı göndermeden
+önce denetler. PIE süreçleri de özel sayfalarını fork ile kopyalar. execve için önce tüm yeni görüntü doğrulanır.
+
+## VGA ve PS/2
+
+[Seri yazıcı](../arch/x86_64/serial.S) 0x3cc renk kipini bildirirse
+0xb8000'deki 80×25 hücreyi de kullanır. Ekran dolunca 24 satır taşınır,
+son satır boşaltılır. [Klavye](../src/keyboard.goose) IRQ1 yerine i8042
+yoklaması yapar. Sorgu başına 20.000 adım, satır başına en çok 512 deneme
+ve 80 baytlık sınır vardır. Girdi read(0) ile alınır. BIOS çevirili
+set 1, küçük ASCII kümesi, silme ve Enter vardır. Genel düzen, değiştirici
+tuşlar ve kesme tabanlı halka tamponu yoktur.
+
+## El Torito açılışı
+
+[ISO yazıcısı](../tests/iso.py) çekirdeğin Multiboot başlığını ve
+yükleme sınırlarını denetler. Katalog 22. sektörü, [giriş kodu](../arch/x86_64/cdboot.S)
+23. sektörü kullanır. BIOS yükleyicisi E820 kaydını toplar, INT 13h ile
+24. sektörden itibaren en çok 192 × 2048 bayt okur. Korumalı kipte
+çekirdeği 1 MiB'ye ve tek programı 2 MiB'ye taşır, BSS'yi temizler ve
+Multiboot bilgileriyle girişe atlar. [Donanım sınırları](HARDWARE.md).
+
+## Type 2 deneme profili
+
+[Statik kullanıcı programı](../tests/appimage/avis-appimage.c) projedeki
+[üreticinin](../tests/appimage/make_fixture.py) imajını veri olarak açar.
+`avis-run tmp` ilk modülü salt okunur image adıyla sunar. RAM'de 485 çerçeveyle
+geçici dosya sistemi kurulur. IDE'ye dokunulmaz. Dış ELF'in girişine atlanmaz. AI 02
+işareti ve 4096 sınırındaki SquashFS v4 incelenir. İlk küçük profilin
+üstverisi sıkıştırılmamıştır. Gzip ailesinden zlib sabit Huffman
+blokları ve Adler-32 kontrolü kullanıcı alanındadır. Girdi en çok 16 KiB,
+kök dahil 6 kayıt, derinlik 2, dosya 448, toplam içerik 1024 bayttır.
+İzin bitleri, tek bileşenli adlar ve aynı dizinde dosyaya giden göreli
+bağlantılar denetlenir. Sabit bağlantı ve özel aygıt yoktur.
+
+[Geniş profil](../tests/appimage/large.h) 2 MiB girdi, kök dahil
+31 kayıt, dosya başına 60 KiB, toplam 1536 KiB açılmış veri kabul eder.
+Düz dizin, sıkıştırılmamış zincirli üstveri, 4 KiB veri blokları ve
+AppRun için tek fragment kullanılır. [DEFLATE](../tests/appimage/deflate.h)
+tek son blokta sabit veya dinamik Huffman tablolarını kullanır.
+[XZ](../tests/appimage/xz.h) tek blok, CRC-32, 4 KiB sözlük ve
+tek sıfırlamalı LZMA2 parçasıyla sınırlıdır. Genel arşiv desteği yoktur.
+
+Çalışma dizini konuk köküdür. `tmp/avis-appimage-<pid>-<sayaç>` için
+en fazla sekiz ad denenir. Dizin 0700 olur. AppRun çocuğu APPDIR ile LANG=C
+alır. Başlatıcıya boşlukla ayrılmış en çok 14 ek argüman ve toplam
+127 bayt verilebilir. Tırnaklı veya boş argüman ayrıştırması yoktur.
+Bekleme sonrası ters sırada silme yapılır. Kalan kayıtlar 125
+çıkışıyla bildirilir. Modül sonunda RAM alanı sıfırlanır. Yükleyici
+için genel sıkıştırma, FUSE, çoklu eşzamanlı açma ve bağımsız çökme
+sonrası dizin taraması yoktur.

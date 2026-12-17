@@ -3,17 +3,41 @@ This is a new kernel and its not linux, its not windows, but its goal is to run 
 
 **Current status**
 
-Linux and Windows application support is a project goal, not a working feature. This build recognizes ELF and PE headers but cannot run applications yet.
+Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+`hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
+Windows hedefi seçili programlar, tüm Windows değil.
+[Tehdit modeli](docs/THREAT_MODEL.md) · [Güvenlik durumu](docs/SECURITY.md)
+
+Linux ve Avis’te `hello-static` yedi baytlık `Merhaba` yazar.
+`hello-libc` sonuna bir satır sonu ekler. Her iki programda standart hata boştur. Argümansız çıkış kodu 0, `42` argümanıyla 42’dir. Seri konsol COM1’dir. VGA metin modu varsa aynı çıktı ekrana da yazılır.
+[Paket durumu](docs/IMPLEMENTATION_STATUS.md) ve [QEMU donanım deneyleri](docs/HARDWARE.md)
+
+AVFS profilinde süreç başına 32 tanıtıcı, 1024 baytlık yol ve 16 MiB
+özel eşleme sınanır. `fork` ve `execve` ile dinamik ELF, AD02 deneme
+diskinden statik ELF çalıştırılabilir. Ağ deneyi yerel sunucuya UDP ve
+iki eşzamanlı HTTP isteği gönderir. AppImage deneyi kendi ürettiğimiz
+zlib ve XZ sıkıştırmalı Type 2 paketleri geçici belleğe çıkarır.
+Genel Linux, Windows ve AppImage uygulama desteği henüz yok.
+
+`make test` önce eski yedi hedefi, ardından dosya, bellek, süreç,
+disk, ağ, PIE, VGA/PS/2, BIOS ve AppImage deneylerini çalıştırır.
+`make iso` ile `build/avis.iso` oluşturulur. `make hardware-test` bu
+kalıbı QEMU'da sanal CD olarak açar. Gerçek donanım denenmedi.
+`make net-test` yalnız 127.0.0.1 üzerinde geçici sunucu açar.
+`make dynamic-probe` için [testte kullanılan glibc dosyaları](docs/TESTING.md)
+ve PIE üreten bir GCC gerekir. Test verisi `build/` altında kalır.
+`make disk-test` sıfırdan üretilen `build/disk.img` dosyasını kullanır.
+Bu deneyler yalnız tek işlemcili QEMU içindir. Gerçek disk bağlamayın.
 
 [Mimari ve çağrı kuralları](docs/ARCHITECTURE.md) · [Uyumluluk defteri](docs/COMPATIBILITY.md) · [Test rehberi](docs/TESTING.md) · [Yol haritası](docs/ROADMAP.md)
 
 ## İlk çekirdek derlemesi
 
-Avis, x86-64 için statik bir Multiboot v1 ELF dosyası üretir. Çekirdek COM1 üzerinden `AVIS` yazar. İki Goose görevi kendi yığınlarında sırayla 1’den 5’e kadar sayar. Ardından zamanlayıcı iki çekirdek döngüsünü sırayla keser. Fiziksel sayfa testinden sonra iki yerleşik kullanıcı görevi ayrı adres alanlarında çalışır. A’nın koduna yazması yalnız A’yı durdurur. B ilerleyip çıkar ve çekirdek 14 sayfayı geri alır.
+Avis, x86-64 için statik bir Multiboot v1 ELF dosyası üretir. Çekirdek COM1 üzerinden `AVIS` yazar. İki Goose görevi kendi yığınlarında sırayla 1’den 5’e kadar sayar. Ardından zamanlayıcı iki çekirdek döngüsünü sırayla keser. Fiziksel sayfa testinden sonra iki yerleşik kullanıcı görevi ayrı adres alanlarında çalışır. Sekiz denemede A farklı bir erişim kuralını ihlal eder. Yalnız A durur, B ilerleyip çıkar ve çekirdek her seferinde 14 sayfayı geri alır.
 
 ## Derleme
 
-Linux x86-64 üzerinde GCC, GNU binutils, GNU Make 4.3 veya üstü ve Goose gerekir. Testler ayrıca Python 3, QEMU x86-64 ve GDB kullanır. GDB yalnız test makinesinde çalışır. Bu klasörde çalıştırın.
+Linux x86-64 üzerinde GCC, GNU binutils, GNU Make 4.3 veya üstü ve Goose gerekir. Testler ayrıca Python 3.10+, QEMU x86-64 ve GDB kullanır. Yerel karşılaştırma için statik `libc.a` ve GDB ile alt süreci izleme izni gerekir. Bu klasörde çalıştırın.
 
 ```sh
 make clean && make && make test
@@ -24,6 +48,8 @@ make clean && make && make test
 - `make check` Goose testlerini ve Python 3 ile ELF yerleşimi, bağımsız bağlantı ve Multiboot başlığı kontrollerini çalıştırır. Geçersiz ELF başlık boyutunun ve bellekte bir baytlık yükleme bölgesi çakışmasının reddedildiğini de sınar.
 - `make boot-test` aynı ikiliyi QEMU’da 128 MiB ile açar. Seri günlüğü, kesme kayıtlarını, belleği ve `CS64`, `RAX=0x41564953`, `HLT=1` değerlerini denetler. `pc-i440fx-11.1` profili gerekir. QEMU yolu için gerekirse `QEMU=/tam/yol/qemu-system-x86_64` ekleyin.
 - `make test` içinde çalışan `make memory-test` ayrıca 512 MiB ve 128 MiB + 2 MiB modül ile aynı açılışı sınar.
+- `make security-test` çekirdek hatalarını, derleme korumalarını ve geçici kopyalarda kaldırılan önlemleri sınar. Bu hedef de `make test` içinde çalışır.
+- `make app-test` örnek programı üretir, Linux ile aynı dosyayı Avis’te çalıştırır. Hata kodlarını, sayfa izinlerini, hatalı girdileri ve [bozma denemelerini](docs/TESTING.md) sınar. `make test` bu hedefi de çağırır.
 - `make clean` derleme çıktılarını temizler. Çekirdek, Linux kabuğundan doğrudan çalıştırılmaz.
 
 ## Goose kurulumu
@@ -39,10 +65,10 @@ cmake --build ../goose/build --parallel
 
 ## Sınırlar
 
-- `arch/x86_64/boot.S` ve `kernel.ld` ilk 2 MiB belleği aynı fiziksel adreslere eşler ve 8 KiB açılış yığını kurar. `entry.c`, Goose'u başlatıp `avis_boot` işlevine geçer.
+- `arch/x86_64/boot.S` ve `kernel.ld` koruma sayfaları hariç ilk 2 MiB belleği aynı fiziksel adreslere eşler ve 24 KiB açılış yığını kurar. `entry.c`, Goose'u başlatıp `avis_boot` işlevine geçer.
 - `avis_runtime.h` gerekli Goose çalışma zamanı işlevlerini sağlar. C başlıkları derleme sırasında gerekir. Son ikili libc ya da işletim sistemi gerektirmez. Goose için dinamik veri yığını sınırı sıfırdır. Başlangıçta tek bir 128 baytlık tanımlayıcı için statik alan kullanılır. Goose sürümü değişirse bu arayüz yeniden doğrulanmalıdır.
-- `src/memory.goose` 16 KiB sabit havuzdan 16 bayt hizalı alan ayırır. `src/pages.goose` ilk 512 MiB içindeki kullanılabilir fiziksel çerçeveleri yönetir. `src/scheduler.goose` dört yuvalı sıra tutar. Zorunlu geçiş ve kullanıcı yalıtımı ayrı deneylerdir. Çok işlemcili kilitleme henüz yoktur.
-- `src/format/` ELF32/ELF64 (little-endian) ve PE32/PE32+ başlıklarını tanır. Dosya yükleme, Linux sistem çağrıları ve Windows uygulama desteği henüz yoktur. Bu aşamanın dışında kalan arayüz ve güvenlik katmanı eklenmedi.
+- `src/memory.goose` iki 8 KiB yığın ve aradaki eşlenmemiş 8 KiB için 24 KiB alandan 16 bayt hizalı alan ayırır. `src/pages.goose` ilk 512 MiB içindeki kullanılabilir fiziksel çerçeveleri yönetir. `src/scheduler.goose` dört yuvalı sıra tutar. Zorunlu geçiş ve kullanıcı yalıtımı ayrı deneylerdir. Çok işlemcili kilitleme henüz yoktur.
+- `src/format/` ELF32/ELF64 (little-endian) ve PE32/PE32+ başlıklarını tanır. Uygulama yükleme ayrı bir yoldadır. `src/loader.goose` statik ELF64 ve dosya sistemli profillerde PIE kabul eder. `src/syscall.goose` [sınırlı Linux çağrılarını](docs/ARCHITECTURE.md) işler. Gerçek donanım ve sonraki aşamaların güvenlik kontrolleri bu testlere dahil değildir.
 
 ## Başvuru
 

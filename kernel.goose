@@ -1,3 +1,4 @@
+import src.syscall;
 import src.boot;
 import src.serial;
 import src.interrupts;
@@ -36,6 +37,7 @@ fn write_count(slot: i64, counter: i64) {
 coro fn task(slot: i64) -> i64 yield i64 resume i64 {
     var counter = 0;
     loop {
+        if counter < 0 || counter >= ROUNDS { return -1; }
         counter += 1;
         write_count(slot, counter);
         serial_write(10);
@@ -43,14 +45,14 @@ coro fn task(slot: i64) -> i64 yield i64 resume i64 {
 
         let before = counts[1 - slot];
         let restored = yield counter;
-        if restored != counter || counts[1 - slot] != before + 1 { return -1; }
+        if before < 0 || before >= ROUNDS || restored != counter || counts[1 - slot] != before + 1 { return -1; }
     }
 }
 
 // Resume only on the owning stack. Leave the export before switching RSP.
 export fn avis_step(slot: i64, counter: i64&, boot_sp: u64, stack: const u8[:]) -> u64 {
     if slot < 0 || slot >= TASK_COUNT || slot != queue.current { return boot_sp; }
-    if !guard_ok(slot, stack) || counter != counts[slot] || counter >= ROUNDS {
+    if !guard_ok(slot, stack) || counter != counts[slot] || counter < 0 || counter >= ROUNDS {
         return boot_sp;
     }
     let value, suspended = resume(tasks[slot], counter);
@@ -87,6 +89,19 @@ export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]
     if !map_pages(low, info, kernel_end as i64, states) {
         report("INVALID MAP\n");
         return 0xe301;
+    }
+    if !app_options(low, info) { return 0xe605; }
+    // Filesystem profiles can carry a runtime and libraries above 4 MiB.
+    // map_pages already checked each frame against firmware RAM ranges.
+    if fs_boot {
+        var prev = kernel_end as i64;
+        for i in module_total {
+            let base = word32(low,module_list+i*16);
+            let end = word32(low,module_list+i*16+4);
+            if !module_ram[i] || base < prev || end > 0x800000 { return 0xe605; }
+            mark_pages(states,base as u64,end as u64,false);
+            prev = ((end+PAGE-1)/PAGE)*PAGE;
+        }
     }
     let count = exercise_pages(states);
     if count < 0 {
