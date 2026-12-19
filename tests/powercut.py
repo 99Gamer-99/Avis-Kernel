@@ -1,4 +1,4 @@
-"""Stop only this test's QEMU child halfway through publishing an AD02 file."""
+"""Stop only this test's QEMU child halfway through publishing an AD02 or AD03 file."""
 import json
 from pathlib import Path
 import re
@@ -11,16 +11,22 @@ import time
 from apps import require
 
 
-def stop(qemu, directory, drive):
-    # Stop just before loading the 256-word sector count. For the last
+def stop(qemu, directory, drive, program='build/disk-wide', batch=None):
+    # Stop just before loading the 128-dword sector count. For the last
     # 128-sector batch in bank A, four left means half the file was written.
     dis = sp.check_output(['objdump', '-d', '--no-show-raw-insn',
                            '--disassemble=ata_io', 'avis-kernel'], text=True)
-    location, = re.findall(r'^\s*([0-9a-f]+):\s+mov\s+\$0x100,%ecx$', dis, re.M)
+    location, = re.findall(r'^\s*([0-9a-f]+):\s+mov\s+\$0x80,%ecx$', dis, re.M)
+    regs, values = ('$r10','$r9','$r8'), (161,4,1)
+    if batch is not None:
+        # Stop at entry, before the first sector of the second half.
+        location, = re.findall(r'^([0-9a-f]+) <ata_io>:', dis, re.M)
+        regs, values = ('$rdx','$rcx','$rsi'), (batch,128,1)
+    condition = ' && '.join(f'{reg}=={value}' for reg,value in zip(regs,values))
     command = [
         qemu, '-machine', 'pc-i440fx-11.1,accel=tcg', '-cpu', 'qemu64', '-smp', '1',
         '-m', '128M', '-icount', 'shift=0', '-nodefaults', '-display', 'none',
-        '-no-reboot', '-kernel', 'avis-kernel', '-initrd', 'build/disk-wide',
+        '-no-reboot', '-kernel', 'avis-kernel', '-initrd', program,
         '-append', 'avis-run disk', '-drive', f'file={drive},format=raw,if=ide',
         '-serial', f'file:{directory}/serial', '-qmp', 'stdio', '-S',
         '-chardev', f'socket,id=dbg,path={directory}/dbg,server=on,wait=off',
@@ -32,12 +38,12 @@ def stop(qemu, directory, drive):
 set pagination off
 set architecture i386:x86-64
 target remote {directory}/dbg
-hbreak *0x{location} if $r10==161 && $r9==4 && $r8==1
+hbreak *0x{location} if {condition}
 continue
 python
 import gdb, time
 from pathlib import Path
-if [int(gdb.parse_and_eval(r)) for r in ('$pc','$r10','$r9','$r8')] == [0x{location},161,4,1]:
+if [int(gdb.parse_and_eval(r)) for r in {('$pc',)+regs!r}] == [0x{location},*{values!r}]:
     marker = Path('{marker}')
     marker.touch()
     for i in range(500):

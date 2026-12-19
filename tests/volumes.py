@@ -14,10 +14,10 @@ import variants
 CASES = [
     ('avfs-nodes','src/files.goose','var nodes: Node[33];','var nodes: Node[34];','33 accepted'),
     ('avfs-window','src/application.goose',
-     'offset + last-first > window.len { return reject_image(44);',
-     'offset + last-first > window.len { return reject_image(33);','wrong size code'),
-    ('fs-physical-end','kernel.goose','end > 0x800000 { return 0xe605;',
-     'end > 0x800000 { return 0xe606;','wrong end code'),
+     'offset + last-first > limit { return reject_image(44);',
+     'offset + last-first > limit { return reject_image(33);','wrong size code'),
+    ('fs-physical-end','kernel.goose','end > 0x2800000 { return 0xe605;',
+     'end > 0x2800000 { return 0xe606;','wrong end code'),
 ]
 
 
@@ -34,8 +34,8 @@ def probe(qemu, kernel, case):
     with TemporaryDirectory(dir='build') as root:
         path = Path(root)/'volume'
         if case=='fs-physical-end':
-            # Regardless of kernel size, this module alone ends above 8 MiB.
-            path.write_bytes(bytes(8*1024*1024+1))
+            # Regardless of kernel size, this module alone ends above 40 MiB.
+            path.write_bytes(bytes(40*1024*1024+1))
             class EarlyStop(Exception):
                 pass
             def stopped(vm, log, tmp):
@@ -64,7 +64,7 @@ def probe(qemu, kernel, case):
 def test(goose,qemu):
     for case in ['exact',*(c[0] for c in CASES)]:
         apps.require(probe(qemu,'avis-kernel',case)=='OK',case)
-    print('AVFS 32 records in 4 MiB accepted, 33 records, 4 MiB+1 and end above 8 MiB rejected',flush=True)
+    print('AVFS 32 records in 4 MiB accepted, 33 records, 4 MiB+1 and end above 40 MiB rejected',flush=True)
     variants.run(goose,qemu,__file__,CASES)
 
 

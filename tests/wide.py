@@ -77,7 +77,7 @@ CASES=[
     ('length',S,'c > (disk_room()-pos) as u64 { return -27;','c > (disk_room()-pos) as u64 { return -22;','wide 4'),
     ('prefix',S,'data[5] == 8)) && disk_valid(data) {\n        return true;',
      'data[5] == 8)) {\n        return disk_valid(data);','prefix'),
-    ('crc',S,'elf32(data,32) == crc(data) && ','','crc'),
+    ('crc',S,'elf32(data,32) == crc(data) && ','(elf32(data,32) == crc(data) || extended) && ','crc'),
     ('version',S,'ver > elf64(data,24)','ver < elf64(data,24)','version'),
     ('indirect',S,'elf16(data,k+64+2*j) != 33+(i-1)*8+j','j < 7 && elf16(data,k+64+2*j) != 33+(i-1)*8+j','indirect'),
     ('exec-disk','src/process.goose','n.kind != 1 || !allowed(storage_ro,id,1)','n.kind != 1 || !allowed(storage_ro,id,2) || disk_boot','wide 9')

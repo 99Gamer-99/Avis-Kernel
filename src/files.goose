@@ -1,8 +1,8 @@
 import src.loader;
 
 // AVFS1. Entry zero is the implicit root, parents precede their children.
-let FS_CAP = MAX_FILE;
-let DYN_CAP = 4*MAX_FILE;
+let FS_CAP = 1048576;
+let DYN_CAP = 4*FS_CAP;
 var dyn_boot: bool;
 var pie: bool;
 let PATH_CAP = 1025;
@@ -77,11 +77,19 @@ fn mount_ro(data: const u8[:]) -> bool {
 
 fn read_path(buf: const u8[:], address: u64) -> i64 {
     if address < USER_BASE || address >= USER_TOP { return -14; }
-    for i in PATH_CAP {
+    // No reschedule or remap inside this export. Revalidate each page,
+    // including a terminator that falls on the next page.
+    var i = 0;
+    while i < PATH_CAP {
         let src = copy_source(buf,(address as i64)+i);
         if src < 0 { return -14; }
-        pathbuf[i] = buf[src];
-        if pathbuf[i] == 0 { return if i == 0 { -2 } else { i }; }
+        var span = PAGE-src%PAGE;
+        if span > PATH_CAP-i { span = PATH_CAP-i; }
+        for j in span {
+            pathbuf[i] = buf[src+j];
+            if pathbuf[i] == 0 { return if i == 0 { -2 } else { i }; }
+            i += 1;
+        }
     }
     return -36;
 }

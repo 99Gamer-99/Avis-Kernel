@@ -1,4 +1,5 @@
 import src.files;
+import src.extents;
 
 // AD01. Sector zero is the root and allocation map. Sector i owns inode i
 // and its data exclusively. No linked block chains, no untrusted I/O offsets.
@@ -6,42 +7,82 @@ extern fn ata_io(data: u8&, write: i64, lba: i64, sectors: i64) -> i64;
 // AD02: two snapshots. Sector 0 publishes generation and CRC last. A node
 // occupies one sector with an indirect vector of eight private data sectors.
 let BANK = 289;
-let STRIDE = 5120;
+let STRIDE = 36864;
 let DISK_AT = 19*STRIDE;
 var extended: bool;
 var mounted: bool;
 var active_bank: i64;
 fn disk_count() -> i64 { return if extended { 33 } else { 8 }; }
-let TMP_AT = 0x1c00000;
-let TMP_PAGES = 485;
-let TMP_FILE = 60*1024;
-let PACKAGE_MAX = 2*MAX_FILE;
+// Offsets from the supervisor construction slice (VA 2 MiB).
+let TMP_AT = 163*0x200000;
+let WORK_AT = 171*0x200000;
+let WORK_PAGES = (DISK_AT+BANK*512+4095)/4096;
+let TMP_FILE = 2*1048576;
+let TMP_ROOM = 4*1048576;
+let TMP_PAGES = (TMP_ROOM+33*512+4095)/4096;
+let PACKAGE_MAX = 2*1048576;
 var tmp_pages: i64;
-extern fn tmp_alias(slot: i64, physical: i64);
-fn tmp_release(buf: u8[:], states: u8[:], p: u8[:]) {
+var work_pages: i64;
+extern fn tmp_alias(slot: i64, physical: i64) -> i64;
+
+// The address is recovered from a trusted supervisor PTE, never from
+// writable volume bytes. Remove the alias before returning the frame.
+fn drop_alias(buf: u8[:], states: u8[:], slot: i64) -> bool {
+    let at = TMP_AT+slot*PAGE;
+    vm_wipe(buf,at);
+    if vm_clean(buf[at]) == 0 { return false; }
+    let phys = tmp_alias(slot,0);
+    return give_page(states,phys);
+}
+
+fn close_work(buf: u8[:], states: u8[:]) -> bool {
+    while work_pages > 0 {
+        work_pages -= 1;
+        if !drop_alias(buf,states,4096+work_pages) { return false; }
+    }
+    return true;
+}
+
+fn open_work(buf: u8[:], states: u8[:]) -> bool {
+    if work_pages != 0 || WORK_PAGES > 512 || PFN_AT+8*MAX_FRAMES > VM_AT { return false; }
+    while work_pages < WORK_PAGES {
+        let phys = take_page(states);
+        if phys == 0 {
+            if !close_work(buf,states) { proc_bad = true; }
+            return false;
+        }
+        if tmp_alias(4096+work_pages,phys) != 0 { proc_bad = true; }
+        vm_wipe(buf,WORK_AT+work_pages*PAGE);
+        work_pages += 1;
+    }
+    return true;
+}
+
+fn tmp_release(buf: u8[:], states: u8[:]) {
     while tmp_pages > 0 {
         tmp_pages -= 1;
-        let at = TMP_AT+tmp_pages*PAGE;
-        vm_wipe(buf,at);
-        if vm_clean(buf[at]) == 0 { proc_bad = true; }
-        tmp_alias(tmp_pages,0);
-        let meta = DISK_AT+tmp_pages*8;
-        if !give_page(states,elf64(p,meta) as i64) { proc_bad = true; }
-        put64(p,meta,0);
+        if !drop_alias(buf,states,tmp_pages) { proc_bad = true; }
     }
 }
-fn tmp_reserve(buf: u8[:], states: u8[:], p: u8[:]) -> bool {
-    while tmp_pages < TMP_PAGES {
+fn tmp_reserve(buf: u8[:], states: u8[:]) -> bool {
+    return reserve_alias(buf,states,TMP_PAGES);
+}
+fn reserve_alias(buf: u8[:], states: u8[:], pages: i64) -> bool {
+    if pages < 0 || pages > MAX_LOAD_PAGES { return false; }
+    while tmp_pages < pages {
         let frame = take_page(states);
-        if frame == 0 { tmp_release(buf,states,p); return false; }
-        tmp_alias(tmp_pages,frame);
+        if frame == 0 { tmp_release(buf,states); return false; }
+        if tmp_alias(tmp_pages,frame) != 0 { proc_bad = true; }
         vm_wipe(buf,TMP_AT+tmp_pages*PAGE);
-        put64(p,DISK_AT+8*tmp_pages,frame as u64);
         tmp_pages += 1;
     }
     return true;
 }
-fn disk_room() -> i64 { if ram_boot { return TMP_FILE; } return if extended { 4096 } else { ROOM }; }
+fn disk_room() -> i64 {
+    if ram_boot { return TMP_FILE; }
+    if packed { return (bank_size-DIRECTORY)*BLOCK; }
+    return if extended { 8*BLOCK } else { ROOM };
+}
 fn disk_bit(data: const u8[:], id: i64) -> bool {
     let offset = if extended { 16+id/8 } else { 7 };
     return ((data[offset] as i64) & (1 << (id%8))) != 0;
@@ -54,13 +95,18 @@ fn vector(data: u8[:], id: i64) {
     for j in 8 { short_store(data,id*BLOCK+64+j*2,33+(id-1)*8+j); }
 }
 fn clear_node(data: u8[:], id: i64) {
-    if extended { for j in disk_room() { data[nodes[id].offset+j] = 0; } }
+    if ram_boot { disk_resize(data,id,0); }
+    else if extended && !packed { for j in disk_room() { data[nodes[id].offset+j] = 0; } }
     let k = id*BLOCK;
     for j in BLOCK { data[k+j] = 0; }
     disk_toggle(data,id);
 }
 var crc_lookup: u32[256];
 fn crc(data: const u8[:]) -> u32 {
+    let length = if packed { DIRECTORY*BLOCK } else { data.len };
+    return crc_more(crc_more(0,data[0..32]),data[36..length]);
+}
+fn crc_more(previous: u32, data: const u8[:]) -> u32 {
     if crc_lookup[1] == 0 {
         for i in 256 {
             var x = i as u32;
@@ -71,13 +117,14 @@ fn crc(data: const u8[:]) -> u32 {
             crc_lookup[i] = x;
         }
     }
-    var sum = 0xffffffff as u32;
+    var sum = ~previous;
     for i in data.len {
-        if i < 32 || i >= 36 { sum = (sum >> 8) ^ crc_lookup[((sum ^ data[i]) & 255) as i64]; }
+        sum = (sum >> 8) ^ crc_lookup[((sum ^ data[i]) & 255) as i64];
     }
     return ~sum;
 }
 fn read_bank(data: u8[:], bank: i64) -> bool {
+    if packed { return read_snapshot(data,bank); }
     let start = bank*BANK;
     if ata_io(data[0],0,start,33) != 0 || ata_io(data[33*BLOCK],0,start+33,128) != 0 ||
        ata_io(data[161*BLOCK],0,start+161,128) != 0 { return false; }
@@ -85,19 +132,38 @@ fn read_bank(data: u8[:], bank: i64) -> bool {
 }
 fn disk_mount(data: u8[:]) -> bool {
     if mounted { return true; }
+    packed = false;
     if ram_boot {
         extended = true;
         tmp_init(data);
         mounted = disk_valid(data);
         return mounted;
     }
+    let capacity = ata_identify(data[0]);
+    if capacity < 8 { return false; }
+    packed = capacity > 2*BANK;
+    bank_size = capacity/2;
     extended = false;
-    if ata_io(data[0],0,0,8) != 0 { return false; }
+    if !packed && ata_io(data[0],0,0,8) != 0 { return false; }
     // Never let a torn AD02 prefix hide an intact second bank.
-    if (elf32(data,0) == 0x31304441 || (data[4] == 1 && data[5] == 8)) && disk_valid(data) {
+    if !packed && (elf32(data,0) == 0x31304441 || (data[4] == 1 && data[5] == 8)) && disk_valid(data) {
         return true;
     }
     extended = true;
+    // Rank candidates by their untrusted generation only. A successful
+    // mount still requires every CRC, geometry and inode check. Avoid
+    // scanning the entire payload twice when bank zero is newest.
+    if packed {
+        let first = if ata_io(data[0],0,0,1) == 0 { elf64(data,24) } else { 0 as u64 };
+        let last = if ata_io(data[0],0,bank_size,1) == 0 { elf64(data,24) } else { 0 as u64 };
+        active_bank = if first > last { 0 } else { 1 };
+        if !read_bank(data,active_bank) {
+            active_bank = 1-active_bank;
+            if !read_bank(data,active_bank) { return false; }
+        }
+        mounted = true;
+        return true;
+    }
     let a = read_bank(data,0);
     let ver = elf64(data,24);
     let b = read_bank(data,1);
@@ -168,12 +234,14 @@ fn short_store(data: u8[:], at: i64, n: i64) {
 fn disk_valid(data: const u8[:]) -> bool {
     if data.len != (if ram_boot { TMP_PAGES*PAGE } else { BANK*BLOCK }) { return false; }
     if extended {
-        if elf32(data,0) != 0x32304441 || data[4] != 2 || data[5] != 33 ||
+        let magic = if packed { 0x33304441 } else { 0x32304441 };
+        if elf32(data,0) != magic || data[4] != (if packed { 3 } else { 2 }) || data[5] != 33 ||
            data[6] != 0 || data[7] != 0 || !disk_bit(data,0) || data[20] > 1 ||
            elf16(data,8) != 493 || elf16(data,10) != 1000 || elf16(data,12) != 1000 { return false; }
     } else if elf32(data,0) != 0x31304441 || data[4] != 1 || data[5] != 8 ||
        data[6] != 0 || (data[7] & 1) == 0 || elf16(data,8) != 493 ||
        elf16(data,10) != 1000 || elf16(data,12) != 1000 { return false; }
+    var remaining = TMP_ROOM;
     nodes[0] = Node { kind: 2, .. };
     for j in disk_count()-1 {
         let i = j+1;
@@ -188,7 +256,7 @@ fn disk_valid(data: const u8[:]) -> bool {
         }
         let parent = data[k+1] as i64;
         let n = data[k+2] as i64;
-        let size = elf16(data,k+4);
+        let size = if packed { elf64(data,k+64) as i64 } else { if ram_boot { elf32(data,k+80) } else { elf16(data,k+4) } };
         if kind > 3 || parent >= disk_count() || n == 0 || n > LABEL ||
            size > disk_room() || (kind == 2 && size != 0) || (kind == 3 && (size == 0 || size >= PATH_CAP)) ||
            elf16(data,k+6) > 511 || data[k+12] != i || data[k+13] != 1 { return false; }
@@ -202,11 +270,18 @@ fn disk_valid(data: const u8[:]) -> bool {
             if same { return false; }
         }
         var body = k+CONTENT;
-        if extended {
+        if packed {
+            body = if kind == 3 { link_slot(i) } else { (elf64(data,k+72) as i64)*BLOCK };
+        } else if extended {
             for j in 8 {
                 if elf16(data,k+64+2*j) != 33+(i-1)*8+j { return false; }
             }
-            body = if ram_boot { 33*BLOCK+(i-1)*TMP_FILE } else { elf16(data,k+64)*BLOCK };
+            body = elf16(data,k+64)*BLOCK;
+            if ram_boot {
+                if size > remaining { return false; }
+                body = 33*BLOCK+TMP_ROOM-remaining;
+                remaining -= size;
+            }
         }
         if kind == 3 {
             for x in size { if data[body+x] == 0 { return false; } }
@@ -227,6 +302,7 @@ fn disk_valid(data: const u8[:]) -> bool {
 }
 
 fn disk_commit(data: u8[:]) -> i64 {
+    if packed { return snapshot_commit(data,data,0,0,0,0); }
     if !disk_valid(data) { mounted = false; return -5; }
     if ram_boot { return 0; }
     if extended { return publish(data); }
@@ -265,8 +341,37 @@ fn disk_busy(id: i64) -> bool {
     return false;
 }
 
+// Packed RAM volume. Only the tail after the changed inode moves.
+// All capacity and user range checks precede modification.
+fn tmp_left(id: i64) -> i64 {
+    var left = TMP_ROOM;
+    for i in 33 { if i != id { left -= nodes[i].size; } }
+    return left;
+}
+
+fn tmp_resize(data: u8[:], id: i64, size: i64) -> i64 {
+    var start = 33*BLOCK;
+    for i in id { start += nodes[i].size; }
+    let old = nodes[id].size;
+    let tail = 33*BLOCK+TMP_ROOM-tmp_left(id)-start;
+    if size > old {
+        for j in tail { data[start+size+tail-1-j] = data[start+old+tail-1-j]; }
+        for j in size-old { data[start+old+j] = 0; }
+    } else if size < old {
+        for j in tail { data[start+size+j] = data[start+old+j]; }
+        for j in old-size { data[start+size+tail+j] = 0; }
+    }
+    for j in 4 { data[id*BLOCK+80+j] = (size >> (8*j)) as u8; }
+    return start;
+}
+
 fn disk_resize(data: u8[:], id: i64, next: i64) {
     let k = id*BLOCK;
+    if ram_boot {
+        if tmp_resize(data,id,next) != nodes[id].offset { proc_bad = true; }
+        return;
+    }
+    if packed { put64(data,k+64,next as u64); return; }
     let old = nodes[id].size;
     let first = if old < next { old } else { next };
     for j in disk_room()-first { data[nodes[id].offset+first+j] = 0; }
@@ -323,10 +428,12 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64)
     if op == 266 {
         target_len = read_path(buf,a);
         if target_len < 0 { return target_len; }
+        if ram_boot && target_len > tmp_left(id) { return -28; }
+        if packed && target_len > space_left(id) { return -28; }
         if target_len > disk_room() { return -36; }
     }
     disk_toggle(data,id);
-    if extended { vector(data,id); }
+    if extended && !packed { vector(data,id); }
     data[k] = if op == 258 { 2 } else { if op == 266 { 3 } else { 1 } };
     data[k+1] = parent as u8;
     data[k+2] = name[0];
@@ -338,8 +445,15 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64)
     data[k+12] = id as u8;
     data[k+13] = 1;
     if op == 266 {
-        short_store(data,k+4,target_len);
-        let dest = if extended { 33*BLOCK+(id-1)*disk_room() } else { k+CONTENT };
+        var dest = k+CONTENT;
+        if ram_boot { dest = tmp_resize(data,id,target_len); }
+        else if packed {
+            put64(data,k+64,target_len as u64);
+            dest = link_slot(id);
+        } else {
+            short_store(data,k+4,target_len);
+            if extended { dest = 33*BLOCK+(id-1)*disk_room(); }
+        }
         for j in target_len { data[dest+j] = pathbuf[j]; }
     }
     if disk_commit(data) != 0 { return -5; }
@@ -410,7 +524,7 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
         short_store(fields,32,elf16(data,k+4));
         put64(fields,48,n.size as u64);
         put64(fields,56,BLOCK);
-        put64(fields,64,1);
+        put64(fields,64,if packed { sectors(n.size) as u64 } else { 1 });
         return copy_out(buf,b,fields);
     }
     if op == 8 { return ro_io(buf,op,a,b,c); }
@@ -423,23 +537,39 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
         if pos >= n.size { return 0; }
         let left = n.size-pos;
         let count = if c < left as u64 { c as i64 } else { left };
-        if copy_out(buf,b,data[n.offset+pos..n.offset+pos+count]) != 0 { return -14; }
+        if packed {
+            let err = extent_read(buf,data,n.offset+pos,b,count);
+            if err != 0 { return err; }
+        } else if copy_out(buf,b,data[n.offset+pos..n.offset+pos+count]) != 0 { return -14; }
         handles[fd].pos += count;
         return count;
     }
     if (flags & 3) == 0 { return -9; }
     if op == 77 {
         if (b as i64) < 0 { return -22; }
+        if packed && b > space_left(id) as u64 { return -28; }
         if b > disk_room() as u64 { return -27; }
+        if ram_boot && b > tmp_left(id) as u64 { return -28; }
         disk_resize(data,id,b as i64);
         return disk_commit(data);
     }
     if c == 0 { return 0; }
     if (flags & 4) != 0 { pos = n.size; }
+    if packed {
+        let room = space_left(id);
+        if pos > room || c > (room-pos) as u64 { return -28; }
+    }
     if pos > disk_room() || c > (disk_room()-pos) as u64 { return -27; }
+    if ram_boot && pos+(c as i64) > tmp_left(id) { return -28; }
     if !user_span(buf,b,c,false) { return -14; }
     let end = pos+(c as i64);
     if end > n.size { disk_resize(data,id,end); }
+    if packed {
+        let err = snapshot_commit(buf,data,id,pos,b as i64,c as i64);
+        if err != 0 { return err; }
+        handles[fd].pos = end;
+        return c as i64;
+    }
     var done = 0;
     while done < c as i64 {
         let src = copy_source(buf,(b as i64)+done);
