@@ -9,16 +9,16 @@ fn copy_source(buf: const u8[:], va: i64) -> i64 {
     let table = pts[va >> 21] as i64;
     if table < 3 || table >= nframes { return -1; }
     let mask = ~(0x60 as u64);
-    if (elf64(buf, 0) & mask) != ((owned[1] as u64) | 7) ||
-       (elf64(buf, PAGE) & mask) != ((owned[2] as u64) | 7) ||
-       (elf64(buf, 2*PAGE+8*(va >> 21)) & mask) != ((owned[table] as u64) | 7) { return -1; }
+    if (elf64(buf, 0) & mask) != ((physical(1) as u64) | 7) ||
+       (elf64(buf, PAGE) & mask) != ((physical(2) as u64) | 7) ||
+       (elf64(buf, 2*PAGE+8*(va >> 21)) & mask) != ((physical(table) as u64) | 7) { return -1; }
     let pte = elf64(buf, table*PAGE + 8*((va / PAGE) & 511));
     if (pte & 5) != 5 { return -1; }
     let base = pte & 0x000ffffffffff000;
     // Tables precede all user frames in the window.
     var i = nframes - 1;
     while i >= first_leaf {
-        if (owned[i] as u64) == base { return i * PAGE + va % PAGE; }
+        if (physical(i) as u64) == base { return i * PAGE + va % PAGE; }
         i -= 1;
     }
     return -1;
@@ -207,19 +207,20 @@ fn move_break(buf: u8[:], states: u8[:], requested: u64) -> i64 {
     let count = nframes+next-old;
     if count > MAX_FRAMES || count*PAGE > buf.len { return heap_end; }
     if next > old {
+        if private_pages()+next-old > page_cap { return heap_end; }
         // Allocate all frames before publishing the first new leaf.
         for i in next-old {
             let addr = take_page(states);
             if addr == 0 {
                 for j in i {
-                    if !give_page(states, owned[nframes+j]) { return -1; }
-                    owned[nframes+j] = 0;
+                    if !give_page(states, physical(nframes+j)) { return -1; }
+                    set_pfn(nframes+j,0);
                 }
                 return heap_end;
             }
-            owned[nframes+i] = addr;
+            set_pfn(nframes+i,(addr/PAGE) as u32);
         }
-        app_window(owned[0], count);
+        map_owned(count);
         for i in next-old {
             let index = nframes+i;
             for j in PAGE { buf[index*PAGE+j] = 0; }
@@ -231,11 +232,11 @@ fn move_break(buf: u8[:], states: u8[:], requested: u64) -> i64 {
             put64(buf, leaf_offset((next+i)*PAGE), 0);
             for j in PAGE { buf[index*PAGE+j] = 0; }
         }
-        app_window(owned[0], count);
+        map_owned(count);
         for i in old-next {
-            let addr = owned[count+i];
+            let addr = physical(count+i);
             if !give_page(states, addr) || give_page(states, addr) { return -1; }
-            owned[count+i] = 0;
+            set_pfn(count+i,0);
         }
     }
     nframes = count;
@@ -250,12 +251,47 @@ fn terminate_fault(vector: i64, error: u64) -> u32 {
     return 1;
 }
 
-// The IRQ belongs to the task at trap entry. A syscall may already have
-// handed off (wait, exit or blocked I/O). Never charge that tick to its peer.
+// Avis-only call 0x4156. Query or tighten both ceilings on the caller.
+// Zero leaves a field unchanged. Validate both before committing either.
+fn quota(op: u64, pages: u64, ticks: u64) -> i64 {
+    if op == 0 {
+        if pages > page_cap as u64 || ticks > tick_cap { return -1; }
+        if (pages != 0 && pages < private_pages() as u64) ||
+           (ticks != 0 && ticks <= spent) { return -22; }
+        if pages != 0 { page_cap = pages as i64; }
+        if ticks != 0 { tick_cap = ticks; }
+        return 0;
+    }
+    if pages != 0 || ticks != 0 { return -22; }
+    if op == 1 { return page_cap; }
+    if op == 2 { return tick_cap as i64; }
+    if op == 3 { return private_pages(); }
+    if op == 4 { return spent as i64; }
+    return -22;
+}
+
+// On a blocking syscall account before switching. Exit can already have
+// handed off to another task. Never bill a successor for the old syscall.
 var trap_owner: i64;
-export fn avis_deadline(elapsed: u64, frame: u64[:], buf: u8[:], procs: u8[:]) -> u32 {
+export fn avis_deadline(elapsed: u64, frame: u64[:], buf: u8[:], turn: u64,
+                        states: u8[:], procs: u8[:]) -> u32 {
     if !app_live { return 1; }
+    // Independent hard stop for the entire module, including fork loops.
     if elapsed >= 100 { return terminate_fault(32, 0); }
+    let delta = elapsed-accounted;
+    accounted = elapsed;
+    if who == trap_owner {
+        spent += delta;
+        if tick_cap < TICK_CEILING && spent >= tick_cap {
+            if family && has_peer(procs) {
+                if who == 0 { root_retired = true; app_fault = 32; app_error = 0; }
+                return child_end(buf,states,procs,frame,24);
+            }
+            if root_retired { app_live = false; return 1; }
+            return terminate_fault(32,0);
+        }
+    }
+    if turn == 2 { return rotate(buf,procs,frame); }
     if who != trap_owner { return 0; }
     return rotate(buf,procs,frame);
 }
@@ -290,13 +326,14 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     }
     if frame[17] < USER_BASE || frame[17] >= USER_TOP || frame[20] >= USER_TOP ||
        (frame[19] & 0x7200) != 0x200 { return terminate_fault(13, 0); }
-    if frame[15] == 32 { return avis_deadline(elapsed,frame,buf,procs); }
+    if frame[15] == 32 { return avis_deadline(elapsed,frame,buf,0,states,procs); }
     let a = frame[9];
     let b = frame[10];
     let c = frame[11];
     let d = frame[5];
     var result = -38;
     if number == 39 { result = who+1; }
+    else if number == 0x4156 { result = quota(a,b,c); }
     else if number == 102 || number == 104 || number == 107 || number == 108 { result = 1000; }
     else if number == 95 { result = creation_mask as i64; creation_mask = a & 511; }
     else if number == 110 { result = procs[who*STRIDE+1]; }
@@ -314,7 +351,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
             if x >= 0 && y >= 0 && buf[x] == 15 && buf[y] == 5 {
                 procs[retry] += 1;
                 frame[17] -= 2;
-                return rotate(buf,procs,frame);
+                return 2;
             }
         }
         procs[retry] = 0;
@@ -327,7 +364,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
 
         if number == 263 || number == 264 { disk_held = foreign_nodes(procs); }
         if ram_boot {
-            if !tmp_reserve(buf,states,procs) { result = -12; }
+            if !tmp_reserve(buf,states) { result = -12; }
             else { result = disk_call(buf,buf[TMP_AT..TMP_AT+TMP_PAGES*PAGE],number,a,b,c,d); }
         } else { result = disk_call(buf,procs[DISK_AT..procs.len],number,a,b,c,d); }
         disk_held = 0;
@@ -338,13 +375,14 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         if b == 0 { result = fork_process(buf,states,procs,frame,a,if a == 17 { 0 } else { d }); }
     } else if number == 59 {
         result = replace_image(buf,states,procs,frame,a,b,c);
+        if packed { tmp_release(buf,states); }
         for j in STRIDE { procs[TASKS*STRIDE+j] = 0; }
         if !family { for j in STRIDE { procs[j] = 0; } }
         if result == 0 { return 0; }
     } else if number == 61 {
         result = -22;
         if d == 0 { result = wait_child(buf,procs,a,b,c); }
-        if procs[who*STRIDE] == WAIT { return rotate(buf,procs,frame); }
+        if procs[who*STRIDE] == WAIT { return 2; }
     } else if pie && number == 20 {
         result = console_vector(buf,a,b,c);
     } else if pie && (number == 262 || number == 21) {

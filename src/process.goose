@@ -1,8 +1,8 @@
 import src.vma;
 
-// One 5120-byte slot per PID in the supervisor BSS. The first 128 bytes
+// One 36 KiB slot per PID in the supervisor workspace. The first 128 bytes
 // hold lifecycle and accounting, then registers, FP, file table, PT indices,
-// and finally 342 physical frame addresses. PID zero is never published.
+// and finally up to MAX_FRAMES physical frame addresses. PID zero is never published.
 let TASKS = 16;
 
 let REGS = 128;
@@ -55,7 +55,7 @@ fn signals(buf: u8[:], how: u64, set: u64, prev: u64, size: u64) -> i64 {
 let CHILD_PT = 4605;
 let CHILD_LIST = 4606;
 let CHILD_PAGE = 4607;
-let VM_AT = 4864;
+let VM_AT = 35840;
 
 fn free_saved_vm(buf: u8[:], states: u8[:], s: u8[:]) {
     let count = elf64(s,88) as i64;
@@ -197,6 +197,9 @@ fn save_task(s: u8[:], frame: const u64[:]) {
     }
     s[96] = if pie { 1 } else { 0 };
     put64(s,104,vm_used as u64);
+    put64(s,112,page_cap as u64);
+    put64(s,120,tick_cap);
+    s[97] = spent as u8;
     for i in 22 { put64(s,REGS+8*i,frame[i]); }
     proc_save(s[FP_AT]);
     for i in FD_CAP {
@@ -207,11 +210,14 @@ fn save_task(s: u8[:], frame: const u64[:]) {
         s[at+16] = if handles[i].cloexec { 1 } else { 0 };
     }
     for i in pts.len { s[PT_AT+i] = pts[i]; }
-    for i in nframes { put64(s,PFN_AT+i*8,owned[i] as u64); }
+    for i in nframes { put64(s,PFN_AT+i*8,physical(i) as u64); }
 }
 
 fn restore_task(s: const u8[:], frame: u64[:]) {
     pie = s[96] != 0;
+    page_cap = elf64(s,112) as i64;
+    tick_cap = elf64(s,120);
+    spent = s[97];
     nframes = elf64(s,16) as i64;
     first_leaf = elf64(s,24) as i64;
     heap_base = elf64(s,32) as i64;
@@ -228,9 +234,9 @@ fn restore_task(s: const u8[:], frame: u64[:]) {
         handles[i] = Handle { elf64(s,at) as i64, elf64(s,at+8) as i64, s[at+16] != 0 };
     }
     for i in pts.len { pts[i] = s[PT_AT+i]; }
-    for i in nframes { owned[i] = elf64(s,PFN_AT+i*8) as i64; }
-    app_window(owned[0],nframes);
-    proc_select(s[FP_AT],owned[0]);
+    for i in nframes { set_pfn(i,(elf64(s,PFN_AT+i*8) >> 12) as u32); }
+    map_owned(nframes);
+    proc_select(s[FP_AT],physical(0));
 }
 
 fn proc_word(buf: u8[:], addr: u64, value: i64) -> bool {
@@ -257,7 +263,9 @@ fn fork_process(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], flags: u64, 
     while id < TASKS && p[id*STRIDE] != 0 { id += 1; }
     if id == TASKS { return -11; }
     let child = p[id*STRIDE..(id+1)*STRIDE];
+    // Inherit both ceilings, but never the parent's consumed CPU time.
     save_task(child,frame);
+    child[97] = 0;
     for i in nframes {
         let phys = take_page(states);
         if phys == 0 {
@@ -283,7 +291,7 @@ fn fork_process(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], flags: u64, 
                 if leaf == 0 { continue; }
                 let phys = (leaf & 0x000ffffffffff000) as i64;
                 var j = first_leaf;
-                while j < nframes && owned[j] != phys { j += 1; }
+                while j < nframes && physical(j) != phys { j += 1; }
                 if j == nframes {
                     vm_alias(0,0);
                     proc_free(buf,states,child,nframes);
@@ -393,7 +401,7 @@ fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) ->
     }
     let child = p[at..at+STRIDE];
     save_task(child,frame);
-    app_window(owned[0],0);
+    map_owned(0);
     proc_free(buf,states,child,nframes);
     for j in STRIDE { p[at+j] = 0; }
     // The kernel owns parentless processes and immediately reaps zombies.
@@ -475,7 +483,7 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     let count = read_path(buf,path);
     if count < 0 { return count; }
     if !disk_boot && fs_count == 0 { return -2; }
-    if ram_boot && !tmp_reserve(buf,states,p) { return -12; }
+    if ram_boot && !tmp_reserve(buf,states) { return -12; }
     let volume = if ram_boot { buf[TMP_AT..TMP_AT+TMP_PAGES*PAGE] } else { p[DISK_AT..p.len] };
     if disk_boot && !disk_mount(volume) { return -5; }
     let storage_ro = if disk_boot { volume } else { buf[fs_start..fs_start+fs_size] };
@@ -486,7 +494,11 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     if disk_boot {
         if n.kind != 1 || !allowed(storage_ro,id,1) { return -13; }
     } else if n.kind != 5 { return -13; }
-    let file = storage_ro[n.offset..n.offset+n.size];
+    if packed {
+        let error = stage_extent(buf,states,storage_ro,id);
+        if error != 0 { return error; }
+    }
+    let file = if packed { buf[TMP_AT..TMP_AT+n.size] } else { storage_ro[n.offset..n.offset+n.size] };
     let data = p[TASKS*STRIDE..(TASKS+1)*STRIDE];
     let aux = exec_args(buf,data,argv,env);
     if aux < 0 { return aux; }
@@ -497,16 +509,16 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
         return -8;
     }
     let next = count_tables();
-    if nframes > INITIAL_FRAMES {
+    if nframes > INITIAL_FRAMES || nframes > page_cap {
         restore_task(s,frame);
         return -12;
     }
     var launch: u64[5] = [0; 5];
     launch[3] = elf64(buf,2*PAGE) & ~4095;
     for i in nframes {
-        owned[i] = take_page(states);
-        if owned[i] == 0 {
-            for j in i { if !give_page(states,owned[j]) { proc_bad = true; } }
+        set_pfn(i,(take_page(states)/PAGE) as u32);
+        if physical(i) == 0 {
+            for j in i { if !give_page(states,physical(j)) { proc_bad = true; } }
             restore_task(s,frame);
             return -12;
         }
@@ -514,7 +526,7 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     // All fallible validation and allocation finished. Discard the old
     // image only once its replacement is fully materialized.
     if !vm_close(buf,states) { proc_bad = true; }
-    app_window(owned[0],nframes);
+    map_owned(nframes);
     construct(file,buf,next,launch);
     let stack = buf[(nframes-1)*PAGE..nframes*PAGE];
     // startup recorded the vector position after the variable boot argv.
@@ -539,7 +551,7 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
         if handles[i].cloexec { handles[i] = Handle { .. }; }
     }
     app_set_fs(0);
-    proc_exec(owned[0]);
+    proc_exec(physical(0));
     proc_free(buf,states,s,elf64(s,16) as i64);
     return 0;
 }

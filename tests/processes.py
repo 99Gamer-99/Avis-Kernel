@@ -96,7 +96,7 @@ def life(qemu,kernel):
     try:
         out=guest.run(qemu,kernel,['build/life.avfs',raw,raw],'avis-run fs adopt')
     except apps.Mismatch as err:
-        if str(err)=='process state leak':
+        if str(err)=='kernel stop 0xe609':
             return 'unwiped'
         raise
     codes=re.findall(rb'APP EXIT (\d+) REAP 25 OK',out)
