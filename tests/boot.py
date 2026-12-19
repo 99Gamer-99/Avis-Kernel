@@ -63,39 +63,86 @@ def snapshot(vm, symbols, path):
     return read_word, data
 
 
-def check_map(data, symbols, ram, module):
-    """Independently rebuild the expected free set from the loader's records."""
+def physical(vm, path, addr, size):
+    monitor(vm, "pmemsave", val=addr, size=size, filename=str(path))
+    data = path.read_bytes()
+    if len(data) != size:
+        raise SystemExit("Short physical snapshot")
+    return data
+
+
+def state_image(vm, read, symbols, path):
+    count = read(symbols["page_count"])
+    if not 512 < count <= 1 << 28:
+        raise SystemExit("Invalid PFN capacity")
+    pages = (count+4095)//4096
+    tables = (pages+511)//512
+    # The first PDE points just past the bitmap to its first page table.
+    start = (read(symbols["pd"]+128) & 0x000ffffffffff000) - pages*4096
+    if start < 0x200000:
+        raise SystemExit("Low PFN storage")
+    pt = physical(vm,path,start+pages*4096,tables*4096)
+    entries = {}
+    for i in range(tables):
+        addr = symbols["pd"]+128+8*i
+        entries[addr] = (start+(pages+i)*4096) | (1<<63) | 3
+        if read(addr) & ~0x60 != entries[addr]:
+            raise SystemExit("Metadata PDE")
+    for i,(val,) in enumerate(struct.iter_unpack("<Q",pt)):
+        want = (start+i*4096) | (1<<63) | 3 if i < pages else 0
+        if (val & ~0x60 if want else val) != want:
+            raise SystemExit("Metadata PTE")
+    return physical(vm,path,start,count), start//4096, pages+tables, entries
+
+
+def check_map(data, symbols, ram, module, layout):
+    """Independent, including the hole below 4 GiB and remapped high RAM."""
+    states, base, used, entries = layout
     info, = struct.unpack_from("<Q", data, symbols["boot_info"])
     length, pos = struct.unpack_from("<II", data, info + 44)
     end = pos + length
-    available, reserved = set(), set(range(512))
+    ranges = []
     while pos < end:
         size, start, count, kind = struct.unpack_from("<IQQI", data, pos)
-        if size < 20 or pos + size + 4 > end:
-            raise SystemExit("Broken Multiboot memory record")
-        if not count or start + count >= 1 << 64:
-            raise SystemExit("Invalid Multiboot address span")
-        stop = min(start + count, ram << 20)
-        if kind == 1:
-            available.update(range((start + 4095) // 4096, stop // 4096))
-        else:
-            reserved.update(range(start // 4096, (stop + 4095) // 4096))
+        if size < 20 or pos + size + 4 > end or not count or start+count >= 1<<64:
+            raise SystemExit("Invalid Multiboot record")
+        ranges.append((kind,start,start+count))
         pos += size + 4
+    limit = max(b for k,a,b in ranges if k == 1)//4096
+    if limit != len(states):
+        raise SystemExit("Wrong PFN capacity")
+    free = bytearray(limit)
+    for k,a,b in sorted(ranges, key=lambda r: r[0] != 1):
+        lo,hi = ((a+4095)//4096,b//4096) if k==1 else (a//4096,(b+4095)//4096)
+        hi = min(hi,limit)
+        if lo < hi:
+            free[lo:hi] = bytes([k==1])*(hi-lo)
     nmods, mods = struct.unpack_from("<II", data, info + 20)
-    if nmods != int(module) or not available or max(available) < (ram - 1) * 256:
+    if nmods != int(module) or not (ram-1)*256 <= free.count(1) <= ram*256:
         raise SystemExit("Unexpected Multiboot module or RAM size")
+    free[:512] = bytes(512)
     for i in range(nmods):
         lo, hi = struct.unpack_from("<II", data, mods + i * 16)
-        if hi - lo != 0x200000 or hi <= 0x200000:
+        if hi-lo != 0x200000 or hi <= 0x200000:
             raise SystemExit("Test module does not cross the reservation boundary")
-        reserved.update(range(lo // 4096, (hi + 4095) // 4096))
-    free = available - reserved
-    table = symbols["page_state"]
-    for p, state in enumerate(data[table:table + 131072]):
-        if state != int(p in free):
-            raise SystemExit(f"PFN {p:#x}: unexpected state {state}")
-    print(f"QEMU: {ram} MiB, {nmods} modules, {len(free)} free frames match Multiboot")
-    return free
+        first,last = lo//4096,(hi+4095)//4096
+        free[first:last] = bytes(last-first)
+    if free[base:base+used] != bytes([1])*used:
+        raise SystemExit("PFN storage overlaps reserved RAM")
+    free[base:base+used] = bytes(used)
+    if free != states:
+        p = next(i for i in range(limit) if free[i]!=states[i])
+        raise SystemExit(f"PFN {p:#x}: unexpected state {states[p]}")
+    first = 1<<20 if ram >= 4096 else 512
+    frames = []
+    for _ in range(14):
+        first = free.index(1,first)
+        frames.append(first*4096)
+        first += 1
+    count = free.count(1)
+    print(f"QEMU: {ram} MiB, {nmods} modules, {count} free frames match Multiboot, "
+          f"metadata {used} pages, trials from {frames[0]:#x}")
+    return count,frames,entries
 
 
 def check_public_log(serial):
@@ -106,7 +153,7 @@ def check_public_log(serial):
              b"INVALID MAP", b"INVALID PAGE", b"USER A 42", b"USER B 1",
              b"USER B 2 EXIT", b"RECLAIM 14 ISOLATION OK", b"UNEXPECTED USER FAULT",
              b"USER STATE FAIL"} | {case[0].encode() for case in CASES}
-    variable = rb"[AB]=[1-5]|IRQ [1-4]|PREEMPT [AB][1-3]|PAGES [1-9][0-9]{0,5} EXHAUST REUSE OK"
+    variable = rb"[AB]=[1-5]|IRQ [1-4]|PREEMPT [AB][1-3]|PAGES [1-9][0-9]{0,8} EXHAUST REUSE OK"
     if (len(serial) > 1024 or (serial and not serial.endswith(b"\n")) or
             any(line not in fixed and not re.fullmatch(variable, line)
                 for line in serial.split(b"\n")[:-1])):
@@ -338,7 +385,7 @@ end
     return script
 
 
-def observe_returns(work, symbols, code):
+def observe_returns(work, symbols, code, ram):
     """Stop on the actual instruction, even if code is inserted after irq_resume."""
     def site(pattern):
         matches = re.findall(pattern, code, re.M)
@@ -388,7 +435,7 @@ detach
     try:
         proc = subprocess.run(["gdb", "-nx", "-q", "-batch", "-x", str(script)],
                               env=dict(os.environ, DEBUGINFOD_URLS="", LC_ALL="C"),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=6)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=6 if ram <= 512 else 30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SystemExit(f"Cannot inspect interrupt returns with GDB: {exc}") from None
     if proc.returncode:
@@ -613,7 +660,7 @@ def check_page_history(work, output, symbols, frames):
           f"{count} zeroed releases, {count} rejected double frees")
 
 
-def check_tables(vm, symbols, read_word, frames, dump):
+def check_tables(vm, symbols, read_word, frames, dump, entries):
     # The allocator uses the first free frames in ascending order. Check the
     # retired tables against this independent list, excluding CPU-set A/D bits.
     nx = 1 << 63
@@ -627,10 +674,10 @@ def check_tables(vm, symbols, read_word, frames, dump):
     guards = set()
     for slot, name in enumerate(("stack_bottom", "pool", "pool_b", "irq_stacks",
                                  "irq_b", "user_stacks", "user_b", "emergency")):
-        bottom = start + slot * 16384 + 4096 + (16384 if slot else 0)
+        bottom = start + slot * 16384 + 4096 + (49152 if slot else 0)
         if symbols[name] != bottom or bottom % 4096:
             raise SystemExit("Invalid protected stack layout")
-        guards.update((bottom - 4096, bottom + (8192 if slot else 24576)))
+        guards.update((bottom - 4096, bottom + (8192 if slot else 57344)))
     if not read_word(symbols["__stack_chk_guard"]):
         raise SystemExit("Missing GCC stack guard")
     for i in range(256):
@@ -651,7 +698,8 @@ def check_tables(vm, symbols, read_word, frames, dump):
         check(symbols["kernel_pt"] + i * 8, 0 if addr in guards else addr | flags)
         if i:
             for table in ("pml4", "pdpt", "pd"):
-                check(symbols[table] + i * 8, 0)
+                addr = symbols[table] + i*8
+                check(addr, entries.get(addr,0))
         check(symbols["scratch_pt"] + i * 8, 0)
     for slot in range(2):
         expected = user_entries(symbols, frames[slot * 7:slot * 7 + 7])
@@ -785,7 +833,7 @@ def run(vm, symbols, log, args, code):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise SystemExit("No QEMU monitor greeting")
     monitor(vm, "qmp_capabilities")
-    output = "" if args.abi else observe_returns(log.parent, symbols, code)
+    output = "" if args.abi else observe_returns(log.parent, symbols, code, args.ram)
     regs, rax = wait_idle(vm, symbols)
     serial = log.read_bytes()
     read_word, data = snapshot(vm, symbols, log.with_name("low.bin"))
@@ -803,8 +851,11 @@ def run(vm, symbols, log, args, code):
             return serial, read_word, None, output
         if args.stalled_irq:
             raise SystemExit("Expected stalled irq_thread to halt with 0xe120")
-        free = check_map(data, symbols, args.ram, args.module) if rax == 0x41564953 else set()
-        check_tasks(read_word, symbols["pool"], serial, len(free))
+        count = 0
+        if rax == 0x41564953:
+            layout = state_image(vm, read_word, symbols, log.with_name("meta.bin"))
+            count,frames,entries = check_map(data, symbols, args.ram, args.module, layout)
+        check_tasks(read_word, symbols["pool"], serial, count)
         check_return(regs, rax, symbols)
         print("QEMU: boot stack restored")
         dispatch = re.findall(r"^DISPATCH (.*)", output, re.M)
@@ -812,8 +863,7 @@ def run(vm, symbols, log, args, code):
         if dispatch != ["0 0"] or idle != (0, 0):
             raise SystemExit(f"Expected irq_pending=0 and goose_active=0 at INT 48 and idle, "
                              f"got {dispatch} and {idle}")
-        frames = [p * 4096 for p in sorted(free)[:14]]
-        check_tables(vm, symbols, read_word, frames, log.with_name("frame.bin"))
+        check_tables(vm, symbols, read_word, frames, log.with_name("frame.bin"), entries)
         check_page_history(log.parent, output, symbols, frames)
     return serial, read_word, frames, output
 
@@ -829,12 +879,14 @@ def main():
     parser.add_argument("kernel")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--abi", action="store_true")
-    parser.add_argument("--ram", type=int, choices=(128, 512), default=128)
+    parser.add_argument("--ram", type=int, choices=(128, 512, 1024, 4096, 8192, 16384), default=128)
     parser.add_argument("--module", action="store_true")
     mode.add_argument("--pending-irq", action="store_true", help="require IRQ 7 at task A entry")
     mode.add_argument("--pending-all", action="store_true", help="require IRQ0 before all six slices")
     mode.add_argument("--stalled-irq", action="store_true", help="require stalled A to halt on IRQ 8")
     args = parser.parse_args()
+    if args.ram > 512:
+        signal.alarm(40)
     names = subprocess.check_output(["nm", args.kernel], text=True)
     symbols = {name: int(addr, 16) for addr, _, name in map(str.split, names.splitlines())}
     functions = ["kernel_entry", "serial_init", "serial_write", "serial_write_str",

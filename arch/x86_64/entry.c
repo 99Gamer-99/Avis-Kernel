@@ -10,10 +10,11 @@ extern uint32_t preempt_probe(void);
 extern uint32_t vm_init(void);
 extern void user_dispatch(void);
 extern uint8_t kernel_pt[];
-extern uint8_t proc_store[19 * 5120 + 289 * 512];
+extern uint8_t proc_store[19 * 36864 + 289 * 512];
 extern void app_run(const uint64_t *launch);
 extern uint8_t pool[8192 + 16384];  /* Guard gap is never dereferenced. */
-uint8_t page_state[512 * 1024 / 4];
+extern uint8_t page_state[];
+extern uint64_t page_count;
 
 uint32_t kernel_entry(uint32_t magic) {
     sl_u8 image = {image_start, (uintptr_t)load_end - (uintptr_t)image_start};
@@ -35,9 +36,11 @@ uint32_t kernel_entry(uint32_t magic) {
     if (error) return error;
     /* Supply bounded Goose slices for the identity map and PFN metadata. */
     sl_u8 low = {(uint8_t *)0x500, 0x200000 - 0x500};
-    sl_u8 pages = {page_state, sizeof page_state};
+
     /* IF stays clear here. Guard synchronous faults as well as IRQs. */
     goose_active = 1;
+    page_count = avis_layout(low, boot_info, (uintptr_t)bss_end);
+    sl_u8 pages = {page_state, page_count};
     error = avis_pages(low, boot_info, (uintptr_t)bss_end, pages);
     goose_active = 0;
     if (error) return error;
@@ -54,10 +57,10 @@ uint32_t kernel_entry(uint32_t magic) {
     if (error != 1) return error;
     /* Supply the fixed supervisor window and leave each Goose export
      * before the next hardware transition. Goose owns parsing and policy. */
-    sl_u8 window = {(uint8_t *)0x200000, 0x1e00000};
+    sl_u8 window = {(uint8_t *)0x200000, 0x15800000};
     /* ABI bridge only. Goose validates the physical extent before mapping
      * this read-only host alias and closes it before returning. */
-    sl_u8 module = {(uint8_t *)0x400000, 0x400000};
+    sl_u8 module = {(uint8_t *)0x12000000, 0x1200000};
     uint64_t launch[5] = {0, 0, 0, (uintptr_t)kernel_pt};
     for (;;) {
         goose_active = 1;
@@ -68,7 +71,7 @@ uint32_t kernel_entry(uint32_t magic) {
         if (error != 1) return error;
         app_run(launch);
         goose_active = 1;
-        error = avis_release(pages, (sl_u8){(uint8_t *)0x200000, 0x1e00000},
+        error = avis_release(pages, (sl_u8){(uint8_t *)0x200000, 0x15800000},
                              (sl_u8){proc_store, sizeof proc_store});
         goose_active = 0;
         if (error) return error;

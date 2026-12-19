@@ -6,13 +6,74 @@
 .bss
 .balign 4096
 .globl scratch_pt, space_audit
-scratch_pt: .skip 4096
+scratch_pt: .skip 9*4096
 space_audit: .skip 2*4*4096
 .balign 16
 .globl tss
 tss: .skip 104
 
 .text
+/* SysV, no args, RAX = physical width in bits. Preserve RBX and RSP. */
+.globl vm_width
+.type vm_width,@function
+vm_width:
+    push %rbx
+    mov $0x80000000,%eax
+    cpuid
+    cmp $0x80000008,%eax
+    jb 1f
+    mov $0x80000008,%eax
+    cpuid
+    movzbl %al,%eax
+    pop %rbx
+    ret
+1:  xor %eax,%eax
+    pop %rbx
+    ret
+.size vm_width,.-vm_width
+
+/* SysV leaf. RDI = checked physical run (bitmap followed by PTs),
+ * RSI = bitmap pages. IF clear. Map one PT at a time through WINDOW.
+ * No identity alias for RAM, no user bit or executable leaf. */
+.globl vm_metadata
+.type vm_metadata,@function
+vm_metadata:
+    mov %rsi,%r8
+    shl $12,%r8
+    add %rdi,%r8
+    or $3,%r8
+    bts $63,%r8
+    or $3,%rdi
+    bts $63,%rdi
+    movq $scratch_pt+3,pd+8(%rip)
+    xor %ecx,%ecx
+.Lmeta_pt:
+    mov %r8,scratch_pt(%rip)
+    invlpg WINDOW
+    xor %eax,%eax
+.Lmeta_leaf:
+    xor %edx,%edx
+    test %rsi,%rsi
+    jz .Lmeta_store
+    mov %rdi,%rdx
+    add $4096,%rdi
+    dec %rsi
+.Lmeta_store:
+    mov %rdx,WINDOW(,%rax,8)
+    inc %eax
+    cmp $512,%eax
+    jb .Lmeta_leaf
+    mov %r8,pd+128(,%rcx,8)
+    add $4096,%r8
+    inc %ecx
+    test %rsi,%rsi
+    jnz .Lmeta_pt
+    movq $0,pd+8(%rip)
+    movq $0,scratch_pt(%rip)
+    mov $pml4,%eax
+    mov %rax,%cr3
+    ret
+.size vm_metadata,.-vm_metadata
 /* SysV: no input, EAX=0. Preserve RBX/RBP/R12-R15/RSP.
  * RSP%16=8, IF clear. Install TSS with emergency IST, then IDT. */
 .globl vm_init

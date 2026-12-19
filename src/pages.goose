@@ -1,9 +1,9 @@
-// The PC profile supports physical RAM up to 512 MiB. Never dereference
-// a Multiboot address before validating it against the identity window.
+// One state byte per physical frame. PD[16..143] can cover 256 MiB
+// of metadata (1 TiB physical address space), limited further by CPUID.
 let PAGE = 4096;
 let LOW_START = 0x500;
 let FIRST_PAGE = 512;
-let PAGE_LIMIT = 131072;
+let PAGE_LIMIT = 1 << 28;
 let FREE_PAGE = 1;
 let IN_USE = 2;
 
@@ -56,8 +56,40 @@ fn mark_pages(states: u8[:], begin: u64, end: u64, usable: bool) {
 
 // Check up to three module extents against usable RAM before reserving them.
 var module_ram: bool[3];
-fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> bool {
-    if low.len != 0x200000 - LOW_START || states.len != PAGE_LIMIT ||
+var meta_base: i64;
+var meta_end: i64;
+var frame_count: i64;
+
+// Scan down from each usable end, jumping over every conflict. No RAM
+// outside the bootstrap window is written until this pass is complete.
+fn place_map(low: const u8[:], start: i64, end: i64, mods: i64, count: i64,
+             first: i64, last: i64, need: i64) -> i64 {
+    var top = last / PAGE * PAGE;
+    while top-need >= first && top-need >= FIRST_PAGE*PAGE {
+        let bottom = top-need;
+        var next = top;
+        var at = start;
+        while at < end {
+            let lo = word64(low,at+4);
+            if word32(low,at+20) != 1 && lo < next as u64 &&
+               lo+word64(low,at+12) > bottom as u64 {
+                next = lo as i64;
+            }
+            at += word32(low,at)+4;
+        }
+        for i in count {
+            let lo = word32(low,mods+i*16);
+            let hi = word32(low,mods+i*16+4);
+            if hi > lo && lo < next && hi > bottom { next = lo; }
+        }
+        if next == top { return bottom; }
+        top = next / PAGE * PAGE;
+    }
+    return 0;
+}
+
+fn plan_pages(low: const u8[:], info: i64, kernel_end: i64, width: i64) -> bool {
+    if low.len != 0x200000 - LOW_START || width < 32 || width > 52 ||
        kernel_end < 0x100000 || kernel_end > 0x200000 || !low_range(info, 68, kernel_end) {
         return false;
     }
@@ -70,6 +102,54 @@ fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> boo
     let start = word32(low, info+48);
     if !low_range(start, length, kernel_end) { return false; }
     let end = start + length;
+    var pos = start;
+    var high = 0;
+    while pos < end {
+        if end-pos < 24 { return false; }
+        let bytes = word32(low,pos)+4;
+        if bytes < 24 || bytes > end-pos { return false; }
+        let base = word64(low,pos+4);
+        let size = word64(low,pos+12);
+        let kind = word32(low,pos+20);
+        if kind == 0 || !valid_span(base,size) { return false; }
+        if kind == 1 {
+            let stop = base+size;
+            if stop > PAGE_LIMIT*PAGE || stop > ((1 as u64) << width) { return false; }
+            if stop > high as u64 { high = stop as i64; }
+        }
+        pos += bytes;
+    }
+    let count = if (flags & 8) != 0 { word32(low,info+20) } else { 0 };
+    let mods = word32(low,info+24);
+    if count > 0 && (!fits_records(count,16) || !low_range(mods,count*16,kernel_end)) { return false; }
+    for i in count {
+        let cmd = word32(low,mods+i*16+8);
+        if cmd != 0 && !valid_string(low,cmd,kernel_end) { return false; }
+    }
+    frame_count = high / PAGE;
+    if frame_count <= FIRST_PAGE { return false; }
+    let pages = (frame_count+PAGE-1)/PAGE;
+    let need = (pages+(pages+511)/512)*PAGE;
+    meta_base = 0;
+    pos = start;
+    while pos < end {
+        if word32(low,pos+20) == 1 {
+            let lo = word64(low,pos+4) as i64;
+            let hi = lo + (word64(low,pos+12) as i64);
+            let base = place_map(low,start,end,mods,count,lo,hi,need);
+            if base > meta_base { meta_base = base; }
+        }
+        pos += word32(low,pos)+4;
+    }
+    meta_end = meta_base+need;
+    return meta_base != 0;
+}
+
+fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> bool {
+    if states.len == 0 || states.len != frame_count { return false; }
+    let flags = word32(low,info);
+    let start = word32(low,info+48);
+    let end = start+word32(low,info+44);
     for i in states.len { states[i] = 0; }
     // Reserved regions win regardless of the order of records.
     for pass in 2 {
@@ -109,11 +189,12 @@ fn map_pages(low: const u8[:], info: i64, kernel_end: i64, states: u8[:]) -> boo
             if cmd != 0 && !valid_string(low, cmd, kernel_end) { return false; }
             // A bogus end must not reserve the rest of RAM and starve the
             // next module. Never dereference a descriptor that failed above.
-            if base >= kernel_end && stop <= 0x400000 {
+            if base >= kernel_end && (stop <= 0x2400000 || (flags & 4) == 0) {
                 mark_pages(states, base as u64, stop as u64, false);
             }
         }
     }
+    mark_pages(states,meta_base as u64,meta_end as u64,false);
     for p in FIRST_PAGE { states[p] = 0; }
     return true;
 }

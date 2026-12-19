@@ -147,6 +147,10 @@ gdt_ptr:
 .globl boot_info, pd, pml4
 .balign 8
 boot_info: .quad 0
+.globl page_state, page_count
+/* Virtual address only. No PFN storage in the kernel image. */
+.set page_state, 0x2000000
+page_count: .quad 0
 .globl __stack_chk_guard
 __stack_chk_guard: .quad 0
 .balign 4096
@@ -164,7 +168,7 @@ kernel_pt: .skip 4096
 .endm
 guard_start:
     .skip 4096
-stack_bottom: .skip 24576  /* Goose initializes global arrays here. */
+stack_bottom: .skip 57344  /* Goose initializes global arrays here. */
     .skip 4096
     protected_stack pool
     protected_stack pool_b
@@ -174,7 +178,7 @@ stack_bottom: .skip 24576  /* Goose initializes global arrays here. */
     protected_stack user_b
     protected_stack emergency
 guard_end:
-.set stack_top, stack_bottom+24576
+.set stack_top, stack_bottom+57344
 .set emergency_top, emergency+8192
 
 .section .note.GNU-stack,"",@progbits

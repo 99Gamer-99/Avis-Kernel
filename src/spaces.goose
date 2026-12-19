@@ -57,6 +57,14 @@ fn prepare_pair(states: u8[:]) -> u32 {
 
 export fn avis_prepare_users(states: u8[:], table: u64) -> u32 {
     metadata = table;
+    // Run all isolation, CR3 and wipe trials above 4 GiB when possible.
+    var p = 0x100000;
+    var found = 0;
+    while p < states.len && found < physical.len {
+        if states[p] == FREE_PAGE { found += 1; }
+        p += 1;
+    }
+    if found == physical.len { cursor = 0x100000; }
     return prepare_pair(states);
 }
 
@@ -131,6 +139,6 @@ export fn avis_reap(states: u8[:]) -> u32 {
     if unexpected || retired != 2 || phase != 4 { return 0xe407; }
     report("RECLAIM 14 ISOLATION OK\n");
     trial += 1;
-    if trial == TRIALS { return 1; }
+    if trial == TRIALS { cursor = FIRST_PAGE; return 1; }
     return prepare_pair(states);
 }

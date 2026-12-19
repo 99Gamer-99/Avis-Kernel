@@ -65,8 +65,10 @@ if __name__=='__main__':
         for _ in range(2):
             require(fileio.native(p)==(expected,b'',0),exe+' Linux')
         if exe=='mmap-test':
-            out = guest.run(qemu,kernel,[p,p],'avis-run',fd=1,shift=0)
-            require(out==b'APP BEGIN\nOK\n\nAPP EXIT 0 REAP 248 OK\n'*2,repr(out))
+            for ram in (128,8192):
+                out = guest.run(qemu,kernel,[p,p],'avis-run',fd=1,shift=0,ram=ram)
+                require(out==b'APP BEGIN\nOK\n\nAPP EXIT 0 REAP 248 OK\n'*2,repr(out))
+                print(f'{ram} MiB: 16 MiB read/write twice, no live frames',flush=True)
         else:
             require(probe(qemu,kernel)=='OK','mmap-contract')
         print(exe,'16 MiB + 1000 loops' if exe=='mmap-test' else 'first fit', 'Linux = Avis x2',expected,'exit 0, live frames at idle = 0',flush=True)
