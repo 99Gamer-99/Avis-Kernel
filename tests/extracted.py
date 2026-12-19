@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 import guest
 from apps import require
 
-SIZE = 485 * 4096
-SLOT = 60 * 1024
+SIZE = 1029 * 4096
+SLOT = 2 * 1024 * 1024
 
 
 def expected_files():
@@ -28,9 +28,11 @@ def expected_files():
 def read_volume(full):
     require(int.from_bytes(full[16:24], 'little') == 2**33 - 1, 'allocation map')
     actual = {}
+    offset = 33*512
     for i in range(2, 33):
         entry = full[i*512:i*512+512]
         kind, parent, width, n, mode = struct.unpack_from('<3BxHH', entry)
+        n, = struct.unpack_from("<I",entry,80)
         name = entry[16:16+width].decode()
         if i == 2:
             require((kind, parent, name, n, mode) ==
@@ -38,9 +40,10 @@ def read_volume(full):
             continue
         require(kind == 1 and parent == 2 and name not in actual, 'file metadata')
         require(mode == (0o700 if name == 'AppRun' else 0o600), 'file mode')
-        offset = 33*512 + (i-1)*SLOT
         actual[name] = full[offset:offset+n]
-        require(n <= SLOT and not any(full[offset+n:offset+SLOT]), 'file tail')
+        require(n <= SLOT and offset+n <= 33*512+2*SLOT, 'RAM extent')
+        offset += n
+    require(not any(full[offset:]), 'uncleared tail')
     return actual
 
 
@@ -60,7 +63,7 @@ if *(unsigned long*)($rdi+120)==256
     python
 import gdb
 num = int(gdb.parse_and_eval('$num'))
-mem = gdb.selected_inferior().read_memory(0x1e00000, {SIZE})
+mem = gdb.selected_inferior().read_memory(0x14800000, {SIZE})
 with open('{folder}/'+str(num),'ab') as f:
     f.write(bytes(mem))
     end

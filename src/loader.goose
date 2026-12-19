@@ -2,9 +2,8 @@
 import src.pages;
 
 let MAX_PH = 32;
-// 193 reference LOAD pages round up to 256. The fixed owned[] length
-// carries this compile-time limit through to the supervisor window.
-let MAX_FILE = 1048576;
+// Bound file bytes and rounded LOAD pages independently (including BSS).
+let MAX_FILE = 16*1048576;
 let MAX_LOAD_PAGES = MAX_FILE / PAGE;
 let STACK_PAGES = 16;
 let HEAP_PAGES = 64;
@@ -14,9 +13,9 @@ let USER_TOP = 0x40000000;
 let STACK_END = USER_TOP - PAGE;
 let STACK_BASE = STACK_END - STACK_PAGES * PAGE;
 let HEADER_PAGE = LOAD_END;
-// Three upper levels, two PTs, one optional PHDR copy and all leaves.
+// Three upper levels, ten PTs, one optional PHDR copy and all leaves.
 // Sparse layouts spending extra PTs must also fit this budget.
-let INITIAL_FRAMES = 3 + 2 + 1 + STACK_PAGES + MAX_LOAD_PAGES;
+let INITIAL_FRAMES = 3 + 10 + 1 + STACK_PAGES + MAX_LOAD_PAGES;
 let MAX_FRAMES = INITIAL_FRAMES + HEAP_PAGES;
 var heap_base: i64;
 var heap_end: i64;
@@ -143,7 +142,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
             if start < loads[j].base + loads[j].pages*PAGE && loads[j].base < stop { return 29; }
         }
         let n = (stop - start) / PAGE;
-        if n > MAX_LOAD_PAGES - total { return 30; }
+        if n > (if bias == 0 { MAX_LOAD_PAGES } else { 256 }) - total { return 30; }
         total += n;
         if (flags & 1) != 0 {
             executable = true;

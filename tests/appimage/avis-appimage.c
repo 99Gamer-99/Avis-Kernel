@@ -11,7 +11,7 @@
 
 typedef unsigned char byte;
 enum { LIMIT=16384, BLOCK=448, FILES=6, TOTAL=1024 };
-enum { MAX_INPUT=2097152, MAX_NODES=31, MAX_BODY=61440, MAX_OUTPUT=1572864 };
+enum { MAX_INPUT=2097152, MAX_NODES=31, MAX_BODY=2097152, MAX_OUTPUT=4194304 };
 static int root_id=5;
 static byte *image;
 static struct entry {
@@ -240,7 +240,7 @@ int main(int argc,char **argv) {
         } else error("fork/wait error\n");
     } else error("extract error\n");
     int fail=0;
-    for(int kind=3;kind>0;--kind) for(int i=0;i<root_id;++i) {
+    for(int kind=3;kind>0;--kind) for(int i=root_id-1;i>=0;--i) {
         struct entry *v=ent+i;
         if(v->kind!=kind || !v->done) continue;
         if(dirs[i]>=0 && close(dirs[i])) fail=1;

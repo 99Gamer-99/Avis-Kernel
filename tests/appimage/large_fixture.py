@@ -31,8 +31,9 @@ def ref(offset):
 
 @lru_cache(None)
 def build_large(case):
-    xz=case not in ('large-zlib','deflate-check','deflate-code')
+    xz=case not in ('large-zlib','output-limit','file-limit','deflate-check','deflate-code')
     app=program(Path('build/app-code').read_bytes())
+    if case=='libc': app=Path('build/hello-libc').read_bytes()
     blocks=bytearray()
     records=bytearray()
     entries=bytearray()
@@ -48,9 +49,15 @@ def build_large(case):
         records+=pack('<4HII',2,0o755 if i==files else 0o644,0,0,0,i+1)
         if i==files:
             records+=pack('<4I',96+len(blocks),int(case=='frag-ref'),0,len(app))
+            full=len(app)//4096
+            records+=pack('<I',(1<<24)|4096)*full
+            blocks+=app[:4096*full]
+            app=app[4096*full:]
+            assert app
             break
-        n=15 if i<17 or case=='output-limit' else 10
-        if case=='file-limit' and i==0: n=16
+        n=15 if i<17 else 10
+        if case=='file-limit' and i==17: n=513
+        if case=='output-limit' and i>=17: n=65
         if case=='node-limit' and i==29: n=1
         records+=pack('<4I',96+len(blocks),0xffffffff,0,4096*n)
         for j in range(n):
@@ -64,7 +71,7 @@ def build_large(case):
                 size=len(block)
             records+=pack('<I',size)
             blocks+=block
-    frag=bytearray(compress(app,xz))
+    frag=bytearray(app if case=='libc' else compress(app,xz))
     frag_at=96+len(blocks)
     if case=='xz-check': frag[-28]^=1
     if case=='xz-footer': frag[-12]^=1
@@ -83,7 +90,7 @@ def build_large(case):
     ids=fragtable+14
     sb=pack('<5I6H8Q',0x73717368,count,0,4096,1,4 if xz else 1,12,0xa01,1,4,0,
             block<<16|offset,ids+8,ids,ABSENT,it,dt,fragtable,ABSENT)
-    tail=meta(pack('<QII',frag_at+int(case=='frag-range'),len(frag),0))+pack('<Q',fragmeta)
+    tail=meta(pack('<QII',frag_at+int(case=='frag-range'),len(frag)+(1<<24 if case=="libc" else 0),0))+pack('<Q',fragmeta)
     tail+=meta(pack('<I',1000))+pack('<Q',ids-6)
     outer=bytearray(program(b'\x31\xff\xb8\x3c\0\0\0\x0f\x05').ljust(4096,b'\0'))
     outer[8:11]=b'AI\x02'

@@ -1,5 +1,6 @@
 """Read VGA memory via QMP pmemsave. Never infer the screen from COM1."""
 import iso as cd
+import re
 import signal
 import subprocess as sp
 import sys
@@ -17,10 +18,15 @@ from apps import require
 ATA='arch/x86_64/ata.S'
 PS2='arch/x86_64/serial.S'
 STATIC=[
-    ('lba-end',ATA,'cmp $578,%rax','cmp $579,%rax','ATA transfer'),
-    ('nIEN',ATA,'mov $2,%al','mov $0,%al','ATA IRQ'),
+    ('lba-end',ATA,'cmp ata_limit(%rip),%rax','dec %rax\n    cmp ata_limit(%rip),%rax','ATA transfer'),
+    ('nIEN',ATA,'mov %rdi,%rsi\n    mov $0x3f6,%dx\n    mov $2,%al','mov %rdi,%rsi\n    mov $0x3f6,%dx\n    mov $0,%al','ATA IRQ'),
     ('sector-count',ATA,'mov %r9b,%al','mov $7,%al','ATA sectors'),
     ('data-count',ATA,'mov %rcx,%r9','mov $7,%r9d','ATA transfer'),
+    ('lba-start',ATA,'cmp ata_limit(%rip),%rdx','cmp $0xfffffff,%rdx','ATA transfer'),
+    ('identify-sector',ATA,'cmp $0x5000,%eax','cmp $0x4000,%eax','ATA identify'),
+    ('identify-min',ATA,'cmp $8,%eax','cmp $7,%eax','ATA identify'),
+    ('identify-max',ATA,'cmp $0x0fffffff,%eax','cmp $0x10000000,%eax','ATA identify'),
+    ('identify-lba',ATA,'testw $0x200,98(%r8)','testw $0x100,98(%r8)','ATA identify'),
     ('i8042',PS2,'mov $20000,%ecx','mov $1,%ecx','i8042 timeout')
 ]
 
@@ -35,8 +41,18 @@ def limits(kernel):
         return 'ATA IRQ'
     if 'mov $0x1f2,%dx mov %r9b,%al out %al,(%dx) mov %r10d,%eax' not in ata:
         return 'ATA sectors'
-    if 'mov %rcx,%r9' not in ata or 'cmp $0x242,%rax' not in ata or 'cmp $0xff,%rcx' not in ata:
+    # Check both start and exclusive end against the same IDENTIFY result.
+    bound = r'cmp 0x[0-9a-f]+\(%rip\),%{} # [0-9a-f]+ <ata_limit> ja '
+    if not re.search(bound.format('rdx'),ata) or not re.search(
+            r'lea \(%rdx,%rcx,1\),%rax '+bound.format('rax'),ata):
         return 'ATA transfer'
+    if 'mov %rcx,%r9' not in ata or 'cmp $0xff,%rcx' not in ata:
+        return 'ATA transfer'
+    identify=asm('ata_identify')
+    for guard in ('testw $0x200,0x62(%r8) je ', 'and $0xd000,%eax cmp $0x5000,%eax je ',
+                  'mov 0x78(%r8),%eax cmp $0x8,%eax jb ', 'cmp $0xfffffff,%eax ja '):
+        if guard not in identify:
+            return 'ATA identify'
     ps2=asm('ps2_next')
     if 'mov $0x4e20,%ecx' not in ps2 or 'loop ' not in ps2:
         return 'i8042 timeout'

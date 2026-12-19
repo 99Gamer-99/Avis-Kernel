@@ -12,12 +12,13 @@ host_fs: .quad 0
 host_fp: .skip 512
 app_fp: .skip 512
 .balign 4096
-module_pt: .skip 8192
+module_pt: .skip 9*4096
 fs_pt: .skip 8192
 vm_pt: .skip 9*4096
-tmp_pt: .skip 4096
+tmp_pt: .skip 8*4096
+work_pt: .skip 4096
 .globl proc_store
-proc_store: .skip 19*5120+289*512
+.set proc_store, 172*0x200000
 .section .rodata
 .balign 16
 clean_fp:
@@ -33,15 +34,16 @@ app_running: .byte 0
 
 /* SysV leaf. RDI=first physical byte, RSI=exclusive end or 0 to close.
  * Void, preserve RBX/RBP/R12..15/RSP, RSP%16=8. IF=0. Goose validated RAM
- * and length. Expose only its covering pages under host PD[2..3], RO/NX. */
+ * and length. Expose only its covering pages under host PD[144..152], RO/NX. */
 .globl module_window
 .type module_window,@function
 module_window:
-    movq $0, pd+16(%rip)
-    movq $0, pd+24(%rip)
+    .irp d,144,145,146,147,148,149,150,151,152
+        movq $0,pd+8*\d(%rip)
+    .endr
     mov %rdi, %rdx
     mov $module_pt, %edi
-    mov $1024,%ecx
+    mov $4608,%ecx
     xor %eax, %eax
     rep stosq
     test %rsi, %rsi
@@ -55,30 +57,32 @@ module_window:
     add $4096, %rdx
     cmp %rsi, %rdx
     jb 1b
-    movq $module_pt+1, pd+16(%rip)
-    cmp $512,%ecx
-    jbe 2f
-    movq $module_pt+4097,pd+24(%rip)
+    movq $module_pt+1, pd+144*8(%rip)
+    .irp d,1,2,3,4,5,6,7,8
+        cmp $512*\d,%ecx
+        jbe 2f
+        movq $module_pt+1+4096*\d,pd+8*(144+\d)(%rip)
+    .endr
 2:  mov $pml4, %eax
     mov %rax, %cr3
     ret
 .size module_window,.-module_window
 
-/* RDI=1 retains validated module PTEs at 8 MiB, 0 closes the alias.
+/* RDI=1 retains validated module PTEs at 306 MiB, 0 closes the alias.
  * SysV leaf, void, RSP%16=8, callee-saved registers unchanged. Host only. */
 .globl fs_window
 .type fs_window,@function
 fs_window:
-    movq $0,pd+32(%rip)
-    movq $0,pd+40(%rip)
+    movq $0,pd+153*8(%rip)
+    movq $0,pd+154*8(%rip)
     test %rdi,%rdi
     mov $fs_pt,%edi
     mov $1024,%ecx
     jz .Lfs_clear
     mov $module_pt,%esi
     rep movsq
-    movq $fs_pt+1,pd+32(%rip)
-    movq $fs_pt+4097,pd+40(%rip)
+    movq $fs_pt+1,pd+153*8(%rip)
+    movq $fs_pt+4097,pd+154*8(%rip)
     jmp .Lfs_flush
 .Lfs_clear:
     xor %eax,%eax
@@ -89,7 +93,7 @@ fs_window:
     ret
 .size fs_window,.-fs_window
 
-/* Supervisor-only PD[6..14]. Slot zero opens first and closes last.
+/* Supervisor-only PD[155..163]. Slot zero opens first and closes last.
  * SysV leaf, RDI=slot, RSI=page or zero. Clobbers RAX,RCX,RDX. */
 .globl vm_alias
 .type vm_alias,@function
@@ -100,11 +104,11 @@ vm_alias:
     jz .Lunmap_vm
     or $3,%rsi
     bts $63,%rsi
-    cmpq $0,pd+48(%rip)
+    cmpq $0,pd+155*8(%rip)
     jne .Lwrite_vm
     mov $vm_pt+3,%eax
     xor %ecx,%ecx
-1:  mov %rax,pd+48(,%rcx,8)
+1:  mov %rax,pd+155*8(,%rcx,8)
     add $4096,%rax
     inc %ecx
     cmp $9,%ecx
@@ -114,7 +118,7 @@ vm_alias:
     test %rdi,%rdi
     jnz .Lwrite_vm
     mov $9,%ecx
-2:  movq $0,pd+40(,%rcx,8)
+2:  movq $0,pd+154*8(,%rcx,8)
     loop 2b
 .Lwrite_vm:
     mov %rsi,vm_pt(,%rdi,8)
@@ -125,25 +129,35 @@ vm_alias:
     ud2
 .size vm_alias,.-vm_alias
 
-/* Application-family scratch volume. Same calling convention as vm_alias.
- * Its translation survives switches and exec, never a family boundary. */
+/* SysV leaf. Slots 0..4095 are tmp / AD03 staging. Slots 4096..4607
+ * hold the process workspace. RDI=slot, RSI=physical page or zero.
+ * Open in ascending and remove in descending order. Return the old PFN
+ * address (without NX or hardware access bits). Never mapped in user CR3. */
 .globl tmp_alias
 .type tmp_alias,@function
 tmp_alias:
-    cmp $512,%rdi
+    cmp $4608,%rdi
     jae .Lalias_error
+    mov tmp_pt(,%rdi,8),%rax
+    btr $63,%rax
+    and $-4096,%rax
+    mov %rdi,%rcx
+    shr $9,%rcx
     test %rsi,%rsi
     jz 1f
     or $3,%rsi
     bts $63,%rsi
-    movq $tmp_pt+3,pd+120(%rip)
+    mov %rcx,%rdx
+    shl $12,%rdx
+    add $tmp_pt+3,%rdx
+    mov %rdx,pd+164*8(,%rcx,8)
     jmp 2f
-1:  test %rdi,%rdi
+1:  test $511,%edi
     jnz 2f
-    movq $0,pd+120(%rip)
+    movq $0,pd+164*8(,%rcx,8)
 2:  mov %rsi,tmp_pt(,%rdi,8)
-    mov $pml4,%eax
-    mov %rax,%cr3
+    mov %cr3,%rdx
+    mov %rdx,%cr3
     ret
 .size tmp_alias,.-tmp_alias
 
@@ -257,28 +271,50 @@ app_get_fs:
     ret
 .size app_get_fs,.-app_get_fs
 
-/* SysV leaf. RDI=owned PFN addresses, RSI=count (0 closes), void.
+/* SysV leaf. RDI/RDX/RCX/R8/R9=1024-PFN banks, RSI=count (0 closes), void.
  * Preserve RBX/RBP/R12..15/RSP, RSP%16=8. Host root only. Nested ticks defer.
  * Replace the temporary supervisor RW/NX mapping, invalidate via CR3. */
 .globl app_window
 .type app_window,@function
 app_window:
-    movq $0, pd+8(%rip)
-    mov %rdi, %rdx
+    cmp $4190,%rsi
+    ja .Lalias_error
+    .irp d,1,2,3,4,5,6,7,8,9
+        movq $0,pd+8*\d(%rip)
+    .endr
+    mov %rdi,%r10
+    mov %rcx,%r11
     mov $scratch_pt, %edi
-    mov $512, %ecx
+    mov $4608, %ecx
     xor %eax, %eax
     rep stosq
     test %rsi, %rsi
     jz 2f
-1:  mov (%rdx,%rcx,8), %rax
+1:  cmp $1024,%ecx
+    jne 3f
+    mov %rdx,%r10
+3:  cmp $2048,%ecx
+    jne 4f
+    mov %r11,%r10
+4:  cmp $3072,%ecx
+    jne 5f
+    mov %r8,%r10
+5:  cmp $4096,%ecx
+    jne 6f
+    mov %r9,%r10
+6:  mov %ecx,%edi
+    and $1023,%edi
+    mov (%r10,%rdi,4),%eax
+    shl $12,%rax
     or $3, %rax
     bts $63, %rax
     mov %rax, scratch_pt(,%rcx,8)
     inc %ecx
     cmp %rsi, %rcx
     jb 1b
-    movq $scratch_pt+3, pd+8(%rip)
+    .irp d,0,1,2,3,4,5,6,7,8
+        movq $scratch_pt+3+4096*\d,pd+8*(1+\d)(%rip)
+    .endr
 2:  mov $pml4, %eax
     mov %rax, %cr3
     ret
@@ -398,7 +434,7 @@ app_trap:
     mov %rsp, %rdi
     mov $22, %esi
     mov $0x200000, %edx
-    mov $0x1e00000, %ecx
+    mov $0x15800000, %ecx
     mov irq_ticks(%rip), %r8
     sub app_base_ticks(%rip), %r8
     movb $1, goose_active(%rip)
@@ -406,33 +442,41 @@ app_trap:
     jne 1f
     sti
 1:  /* Last two-word slice is passed on stack, one GPR remains. */
-    pushq $(19*5120+289*512)
+    pushq $(19*36864+289*512)
     pushq $proc_store
-    pushq $131072
+    pushq page_count(%rip)
     pushq $page_state
     call avis_app_event
     cli
     add $32, %rsp
     movb $0, goose_active(%rip)
     cmpb $0, irq_pending(%rip)
-    je 2f
+    jne .Ldeferred
+    cmp $2,%eax
+    jne 2f
+    jmp .Laccount
+.Ldeferred:
     movb $0, irq_pending(%rip)
     incq app_deferred(%rip)
-    test %eax, %eax
-    jnz .Ldone
+    cmp $1,%eax
+    je .Ldone
+.Laccount:
+    mov %eax,%r9d
     mov irq_ticks(%rip), %rdi
     sub app_base_ticks(%rip), %rdi
     movb $1, goose_active(%rip)
     /* IF=0. The syscall result is already saved. Pass the live frame and
-     * window in registers, the final two-word process slice on the stack. */
+     * window in registers, R9=2 on yield, then both slices on the stack. */
     mov %rsp, %rsi
     mov $22, %edx
     mov $0x200000, %ecx
-    mov $0x1e00000, %r8d
-    pushq $(19*5120+289*512)
+    mov $0x15800000, %r8d
+    pushq $(19*36864+289*512)
     pushq $proc_store
+    pushq page_count(%rip)
+    pushq $page_state
     call avis_deadline
-    add $16, %rsp
+    add $32, %rsp
     movb $0, goose_active(%rip)
 2:  test %eax, %eax
     jz app_resume

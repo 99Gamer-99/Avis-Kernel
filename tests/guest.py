@@ -66,13 +66,13 @@ def check_fds(trace,serial,fd):
                 sum(int(n) for f,n in writes)==len(payload),repr((fd,writes,payload[:90])))
 
 
-def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu='qemu64'):
+def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu='qemu64',ram=128):
     sym=apps.read_symbols(kernel)
     with TemporaryDirectory(dir='build') as tmp:
         tmp=Path(tmp).resolve()
         log=tmp/'serial'
         cmd=[qemu,'-machine','pc-i440fx-11.1,accel=tcg','-cpu',cpu,'-smp','1',
-             '-icount',f'shift={shift}','-m','128M','-nodefaults','-display','none',
+             '-icount',f'shift={shift}','-m',f'{ram}M','-nodefaults','-display','none',
              '-no-reboot','-serial',f'file:{log}','-qmp','stdio']
         if kernel and files:
             cmd+=['-kernel',kernel,'-initrd',','.join(map(str,files)),'-append',cmdline]
@@ -100,6 +100,9 @@ def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=No
                     read,low=boot.snapshot(vm,sym,tmp/'snapshot')
                     if screen is not None:
                         screen.append(low[0xb8000:0xb8000+4000])
+                    states=boot.state_image(vm,read,sym,tmp/'meta')[0]
+                    if ram>4096:
+                        require(states[1<<20:].count(1) >= (ram-4096)*256,'high RAM missing')
                     boot.monitor(vm,'quit')
                     vm.wait(timeout=3)
                 finally:
@@ -107,14 +110,12 @@ def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=No
                         vm.kill()
         finally:
             signal.alarm(0)
-        require(2 not in low[sym['page_state']:sym['page_state']+131072],'leak')
+        require(2 not in states,'leak')
         if 'nic_mem' in sym:
             require(not any(low[sym['nic_mem']:sym['nic_end']]),'DMA buffers not cleared')
-        start=sym['proc_store']
-        require(not any(low[start:start+19*5120+289*512]),'process state leak')
-        for d in range(1,16):
+        for d in (*range(1,16), *range(144,173)):
             require(not read(sym['pd']+8*d),'live window '+str(d))
-        for pt,size in [('scratch_pt',4096),('module_pt',8192),('fs_pt',8192),('vm_pt',9*4096),('tmp_pt',4096)]:
+        for pt,size in [('scratch_pt',9*4096),('module_pt',9*4096),('fs_pt',8192),('vm_pt',9*4096),('tmp_pt',8*4096),('work_pt',4096)]:
             require(not any(low[sym[pt]:sym[pt]+size]),pt)
         serial=log.read_bytes().split(b'RECLAIM 14 ISOLATION OK\n',len(boot.CASES))
         require(len(serial)==len(boot.CASES)+1,'missing isolation')

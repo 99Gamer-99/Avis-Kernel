@@ -97,11 +97,15 @@ def malformed(data):
         "no-read": (28, changed(data, (h+4, "I", 1))),
         "overlap": (29, changed(data, (h+16, "Q", headers[0][3]))),
         "shared-page": (29, changed(data, (h+16, "Q", headers[0][3]+2048), (h+48, "Q", 1))),
-        "page-budget": (30, changed(data, (h+56+40, "Q", 254*PAGE+1))),
+        "page-budget": (30, changed(data, (h+56+40, "Q", 4094*PAGE+1))),
         "no-exec": (31, changed(data, (h+4, "I", 4))),
         "entry": (32, changed(data, (24, "Q", headers[1][3]+headers[1][6]))),
         "entry-data": (32, changed(data, (24, "Q", headers[2][3]))),
-        "module-limit": (33, data.ljust(1048577, b'\0')),
+        "large-wx": (27, changed(data, (h+60,"I",7),(h+96,"Q",4094*PAGE))),
+        "large-wrap": (23, changed(data, (h+72,"Q",2**64-4096),(h+96,"Q",4094*PAGE))),
+        "large-bss": (30, changed(data, (h+96,"Q",4096*PAGE))),
+        "large-file-wrap": (21, changed(data,(h+64,"Q",2**64-4096),(h+88,"Q",16777216),(h+96,"Q",16777216))),
+        "module-limit": (33, data.ljust(16777217, b'\0')),
     }
     # Replace optional headers, keeping a fully executable control image.
     def special(tag, off=0, va=0x400000, n=8, m=16, align=8, twice=False):
@@ -119,7 +123,7 @@ def malformed(data):
     bad.update({
         "unknown-flags": (28, changed(data, (h+4, "I", 13))),
         "frame-budget": (34, changed(data, (24, "Q", 0x600000), (h+16, "Q", 0x600000),
-                                     (h+72, "Q", 0x800000), (h+96, "Q", 254*PAGE))),
+                                     (h+72, "Q", 0x800000), (h+96, "Q", 4094*PAGE))),
         "tls-duplicate": (19, special(7, twice=True)),
         "tls-size": (36, special(7, n=17)),
         "tls-file": (37, special(7, off=len(data))),
@@ -237,7 +241,7 @@ end
 def observe(work, kernel, sym, inspect, bad_module=None):
     fixture = ""
     if bad_module is not None:
-        fixture = f"""thbreak *{sym['avis_pages']}
+        fixture = f"""thbreak *{sym['avis_layout']}
 continue
 set $info = *(unsigned int*){sym['boot_info']}
 set $mods = (unsigned int*)*(unsigned int*)($info+24)
@@ -268,7 +272,7 @@ set $host_mxcsr = $mxcsr
 set $host_cw = $fctrl
 set $i = 0
 while $i < $n
-  set $addr = $frames[$i]
+  set $addr = ((unsigned long)$frames[$i]) << 12
   printf "OWN %lx %lx\n", $addr, $states[$addr >> 12]
   eval "monitor pmemsave 0x%lx 4096 \"{work}/own-%d\"", $addr, $seq
   set $seq = $seq + 1
@@ -342,7 +346,7 @@ commands
 silent
 if $rsi
   set $n = $rsi
-  set $frames = (unsigned long*)$rdi
+  set $frames = (unsigned int*)$rdi
 end
 continue
 end
@@ -500,6 +504,7 @@ def run(qemu, kernel, files, arg=False, inspect=False, interrupt=False, bad_modu
                     regs, rax = boot.wait_idle(vm, sym)
                     boot.check_return(regs, rax, sym, Mismatch)
                     read, low = boot.snapshot(vm, sym, work/"low.bin")
+                    states = boot.state_image(vm,read,sym,work/"meta")[0]
                     boot.monitor(vm, "quit")
                     vm.wait(timeout=3)
                 finally:
@@ -513,14 +518,13 @@ def run(qemu, kernel, files, arg=False, inspect=False, interrupt=False, bad_modu
                 "pending at idle")
         require(read(sym["pd"]+8) == 0 and not any(low[sym["scratch_pt"]:sym["scratch_pt"]+PAGE]),
                 "supervisor window not closed")
-        require(read(sym["pd"]+16) == 0 and not any(low[sym["module_pt"]:sym["module_pt"]+PAGE]),
+        require(read(sym["pd"]+144*8) == 0 and not any(low[sym["module_pt"]:sym["module_pt"]+PAGE]),
                 "module window not closed")
         require(not any(low[sym["host_fp"]:sym["host_fp"]+1024]), "FP image not wiped")
         require(re.search(r"^FS =0000 0{16} ", regs, re.M), "FS not restored")
         for slot in range(2):
             bottom = sym["user_stacks"] + 16384*slot
             require(not any(low[bottom:bottom+8192]), "kernel stack not wiped")
-        states = low[sym["page_state"]:sym["page_state"]+131072]
         require(2 not in states, "leaked frames")
         pieces = log.read_bytes().split(b"RECLAIM 14 ISOLATION OK\n", len(boot.CASES))
         require(len(pieces) == len(boot.CASES)+1, "missing boot")
@@ -648,6 +652,14 @@ def image_tests(qemu, kernel, data):
             serial, _, _, _ = run(qemu, kernel, [path], inspect=True)
             require(serial == success(path), label)
             print(f"{label} | Merhaba exit=0 | match, pages and reaping OK")
+        # Observe the full-size image without a GDB stop per page.
+        import guest
+        path=Path(tmp)/'limit4096'
+        path.write_bytes(changed(data,(table+112+40,"Q",4094*PAGE)).ljust(16<<20,b'\0'))
+        # 3 roots, 8 LOAD directories, 1 heap PT, 1 stack PT and 16 stack pages.
+        expected=b"APP BEGIN\nMerhaba\nAPP EXIT 0 REAP 4125 OK\n"
+        require(guest.run(qemu,kernel,[path,path],"avis-run",shift=0,fd=1)==2*expected,"limit4096")
+        print("16 MiB module and 4096 LOAD pages, exact release")
         for name, (reason, content) in malformed(data).items():
             path = Path(tmp)/(name+".elf")
             path.write_bytes(content)

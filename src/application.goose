@@ -3,15 +3,39 @@ import src.serial;
 
 // The supervisor window exists only in the host root. Page indices in it
 // are private to this run. No file, stack or syscall input supplies a PFN.
-extern fn app_window(frames: const i64&, count: i64);
+extern fn app_window(frames: const u32&, count: i64, b: const u32&, c: const u32&, d: const u32&, e: const u32&);
 extern fn module_window(first: i64, last: i64);
 extern fn app_seed() -> u64;
 var program_name: u8[64];
 var clear_tid: u64;
 var robust_head: u64;
-var owned: i64[MAX_FRAMES];
+// Store page numbers (at most 28 bits), never truncated byte addresses.
+// A Goose global initializer must fit in the 4096-byte native value
+// limit. Pass independent banks to the mapper, never assume adjacency.
+var owned: u32[1024];
+var bank_b: u32[1024];
+var bank_c: u32[1024];
+var bank_d: u32[1024];
+var bank_e: u32[MAX_FRAMES-4096];
+fn physical(index: i64) -> i64 {
+    if index < 1024 { return (owned[index] as i64)*PAGE; }
+    if index < 2048 { return (bank_b[index-1024] as i64)*PAGE; }
+    if index < 3072 { return (bank_c[index-2048] as i64)*PAGE; }
+    if index < 4096 { return (bank_d[index-3072] as i64)*PAGE; }
+    return (bank_e[index-4096] as i64)*PAGE;
+}
+fn set_pfn(index: i64, value: u32) {
+    if index < 1024 { owned[index] = value; }
+    else if index < 2048 { bank_b[index-1024] = value; }
+    else if index < 3072 { bank_c[index-2048] = value; }
+    else if index < 4096 { bank_d[index-3072] = value; }
+    else { bank_e[index-4096] = value; }
+}
+fn map_owned(count: i64) {
+    app_window(owned[0], count, bank_b[0], bank_c[0], bank_d[0], bank_e[0]);
+}
 var nframes: i64;
-// At most two directories per LOAD plus stack, heap and three parent tables.
+// The user PD covers 1 GiB. Each nonzero index identifies an owned PT.
 var pts: u8[512];
 var app_live: bool;
 var app_status: i64;
@@ -34,6 +58,42 @@ fn decimal(number: i64) {
     }
 }
 
+// Physical frames for each private address space. The separate ceilings
+// for image, brk and mmap still apply. The host workspace is shared.
+let PAGE_CEILING = MAX_FRAMES+4096+16;
+let TICK_CEILING = 100;
+var boot_pages: i64;
+var boot_ticks: u64;
+var page_cap: i64;
+var tick_cap: u64;
+var spent: u64;
+var accounted: u64;
+
+// Parse two positive decimal values, leaving the next option separator.
+fn quota_options(low: const u8[:], start: i64) -> i64 {
+    let prefix = " quota ";
+    for j in prefix.len { if low[start+j] != prefix[j] { return -1; } }
+    var pos = start+prefix.len;
+    for j in 2 {
+        var value = 0;
+        let cap = if j == 0 { PAGE_CEILING } else { TICK_CEILING };
+        while low[pos] != 0 && low[pos] != ' ' {
+            let ch = low[pos];
+            if ch < '0' || ch > '9' { return -1; }
+            value = 10*value + ch-'0';
+            if value > cap { return -1; }
+            pos += 1;
+        }
+        if value == 0 { return -1; }
+        if j == 0 {
+            if low[pos] != ' ' { return -1; }
+            boot_pages = value;
+            pos += 1;
+        } else { boot_ticks = value as u64; }
+    }
+    return pos;
+}
+
 // map_pages has already checked the bounds of the command line and modules.
 fn app_options(low: const u8[:], info: i64) -> bool {
     let flags = word32(low, info);
@@ -45,6 +105,12 @@ fn app_options(low: const u8[:], info: i64) -> bool {
     let key = "avis-run";
     for i in key.len { if low[cmd+i] != key[i] { return true; } }
     cmd += key.len;
+    boot_pages = PAGE_CEILING;
+    boot_ticks = TICK_CEILING;
+    if low[cmd] == ' ' && low[cmd+1] == 'q' {
+        cmd = quota_options(low,cmd);
+        if cmd < 0 { return false; }
+    }
     if low[cmd] == ' ' && low[cmd+1] == 'f' && low[cmd+2] == 's' && low[cmd+3] == ' ' {
         fs_boot = true;
         cmd += 4;
@@ -159,7 +225,7 @@ fn count_tables() -> i64 {
 
 fn install(buf: u8[:], va: i64, index: i64, flags: i64) {
     let offset = (pts[va >> 21] as i64) * PAGE + ((va / PAGE) & 511) * 8;
-    var pte = (owned[index] as u64) | 5;
+    var pte = (physical(index) as u64) | 5;
     if (flags & 2) != 0 { pte |= 2; }
     if (flags & 1) == 0 { pte |= (1 as u64) << 63; }
     put64(buf, offset, pte);
@@ -230,12 +296,12 @@ fn startup(stack: u8[:]) -> u64 {
 }
 
 fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:]) {
-    for i in nframes*PAGE { buf[i] = 0; }
-    put64(buf, 0, (owned[1] as u64) | 7);
-    put64(buf, PAGE, (owned[2] as u64) | 7);
+    for i in nframes { vm_wipe(buf,i*PAGE); }
+    put64(buf, 0, (physical(1) as u64) | 7);
+    put64(buf, PAGE, (physical(2) as u64) | 7);
     put64(buf, 2*PAGE, launch[3] | 3);
     for d in pts.len {
-        if pts[d] != 0 { put64(buf, 2*PAGE + 8*d, (owned[pts[d] as i64] as u64) | 7); }
+        if pts[d] != 0 { put64(buf, 2*PAGE + 8*d, (physical(pts[d]) as u64) | 7); }
     }
     var index = next;
     for i in load_count {
@@ -244,7 +310,11 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:]) {
         if pie && i >= ld_index {
             for j in s.size { buf[dest+j] = buf[ld_src+s.offset+j]; }
         } else {
-            for j in s.size { buf[dest+j] = file[s.offset+j]; }
+            // Both ranges were checked by the loader. Copy only whole pages
+            // inside p_filesz. Never read into a neighbouring segment.
+            let full = s.size/PAGE;
+            for j in full { proc_copy(buf[dest+j*PAGE],file[s.offset+j*PAGE]); }
+            for j in s.size%PAGE { buf[dest+full*PAGE+j] = file[s.offset+full*PAGE+j]; }
         }
         for j in s.pages { install(buf, s.base+j*PAGE, index+j, s.flags); }
         index += s.pages;
@@ -259,7 +329,7 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:]) {
     for j in STACK_PAGES { install(buf, STACK_BASE+j*PAGE, index+j, 6); }
     index += STACK_PAGES-1;
     launch[4] = ((module_index-1) % 2) as u64;
-    launch[0] = owned[0] as u64;
+    launch[0] = physical(0) as u64;
     launch[1] = if pie { ld_pc } else { image_pc };
     launch[2] = startup(buf[index*PAGE..(index+1)*PAGE]);
 }
@@ -291,11 +361,12 @@ export fn avis_load(low: const u8[:], states: u8[:], buf: u8[:], launch: u64[:],
     module_index += 1;
     let first = word32(low, mod);
     let last = word32(low, mod+4);
-    if (!fs_boot && (last > 0x400000 || first >= last)) || first >= last || last > 0x800000 || !module_ram[module_index-1] { return reject_image(44); }
+    if (!fs_boot && last > 0x2400000 || first >= last) || last > 0x2800000 || !module_ram[module_index-1] { return reject_image(44); }
     if last-first > MAX_FILE && !(fs_boot && module_index == 1) { return reject_image(33); }
     if ram_boot && module_index == 1 && last-first > PACKAGE_MAX { return reject_image(33); }
     let offset = first % PAGE;
-    if offset + last-first > window.len { return reject_image(44); }
+    let limit = if fs_boot && module_index == 1 { DYN_CAP } else { window.len };
+    if offset + last-first > limit { return reject_image(44); }
     // The Multiboot command string was checked by map_pages. Use its
     // basename only for argv[0], never to choose a loader or syscall path.
     for i in program_name.len { program_name[i] = 0; }
@@ -319,7 +390,7 @@ export fn avis_load(low: const u8[:], states: u8[:], buf: u8[:], launch: u64[:],
             module_index = module_total;
         } else {
             if ram_boot { fs_count = 1; }
-            fs_start = 0x600000+offset;
+            fs_start = 152*0x200000+offset;
             fs_size = last-first;
             fs_window(1);
         }
@@ -335,15 +406,24 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
     if reason != 0 { return reject_image(reason); }
     let next = count_tables();
     if nframes > INITIAL_FRAMES || nframes*PAGE > buf.len { return reject_image(34); }
+    if nframes > boot_pages { return reject_image(50); }
     for i in nframes {
-        owned[i] = take_page(states);
-        if owned[i] == 0 {
-            for j in i { if !give_page(states, owned[j]) { return 0xe601; } }
+        set_pfn(i,(take_page(states)/PAGE) as u32);
+        if physical(i) == 0 {
+            for j in i { if !give_page(states, physical(j)) { return 0xe601; } }
             return reject_image(35);
         }
     }
-    app_window(owned[0], nframes);
+    if !open_work(buf,states) {
+        for i in nframes { if !give_page(states,physical(i)) { return 0xe601; } }
+        return reject_image(35);
+    }
+    map_owned(nframes);
     construct(file, buf, next, launch);
+    page_cap = boot_pages;
+    tick_cap = boot_ticks;
+    spent = 0;
+    accounted = 0;
     app_status = 0;
     app_fault = 0;
     app_error = 0;
@@ -358,23 +438,27 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
     if disk_boot {
         if ram_boot {
             if mounted && elf64(buf,TMP_AT+16) != 3 { app_status = 125; }
-            tmp_release(buf,states,procs);
+            tmp_release(buf,states);
         }
         for j in BANK*BLOCK { procs[DISK_AT+j] = 0; }
         mounted = false;
     }
     if net_port != 0 { wire_drain(procs); }
     if !proc_finish(buf,states,procs) { return 0xe607; }
+    // Workspace pages are dynamic. Verify the retired records before
+    // close_work wipes their backing pages and removes the last alias.
+    for i in WORK_PAGES { if vm_clean(buf[WORK_AT+i*PAGE]) == 0 { return 0xe609; } }
     if app_live || nframes <= 0 || nframes > MAX_FRAMES { return 0xe602; }
     if !vm_close(buf,states) { return 0xe606; }
-    for i in nframes*PAGE { buf[i] = 0; }
-    for i in nframes*PAGE { if buf[i] != 0 { return 0xe603; } }
-    app_window(owned[0], 0);
+    for i in nframes { vm_wipe(buf,i*PAGE); }
+    for i in nframes { if vm_clean(buf[i*PAGE]) == 0 { return 0xe603; } }
+    map_owned(0);
     for i in nframes {
-        let addr = owned[i];
+        let addr = physical(i);
         if !give_page(states, addr) || give_page(states, addr) { return 0xe604; }
-        owned[i] = 0;
+        set_pfn(i,0);
     }
+    if !close_work(buf,states) { return 0xe608; }
     if app_fault != 0 {
         report("\nAPP FAULT ");
         decimal(app_fault);
@@ -431,7 +515,7 @@ fn validate_pair(file: const u8[:], volume: const u8[:]) -> i64 {
     if node < 0 { return 46; }
     let ld = nodes[node];
     if ld.kind != 5 { return 47; }
-    if ld.size > MAX_FILE { return 50; }
+    if ld.size > FS_CAP { return 50; }
     let main_pc = image_pc;
     let headers = phdr_va;
     let number = phnum;

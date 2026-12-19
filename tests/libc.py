@@ -87,7 +87,7 @@ eval "dump binary memory {work}/start%d 0x200000 0x%x", $slot, 0x200000+$live*40
     def release(self, work, sym):
         # Goose stores clear_tid and robust_head immediately before owned.
         # Verify both registrations while still live in the release hook.
-        return rf'''printf "STATE %lx %lx %lx %lx\n", $live, $owned[-2], $owned[-1], $fs_base
+        return rf'''printf "STATE %lx %lx %lx %lx\n", $live, ((unsigned long*)$owned)[-2], ((unsigned long*)$owned)[-1], $fs_base
 eval "dump binary memory {work}/pfns%d 0x%lx 0x%lx", $slot, $owned, $owned+$live
 eval "dump binary memory {work}/end%d 0x200000 0x%x", $slot, 0x200000+$live*4096'''
 
@@ -100,7 +100,7 @@ if $rsi
   set $first = $rdi
   set $last = $rsi
 else
-  printf "WINDOW %lx %lx %lx\n", $first, $last, *(unsigned long*){sym["pd"]+16}
+  printf "WINDOW %lx %lx %lx\n", $first, $last, *(unsigned long*){sym["pd"]+144*8}
   eval "dump binary memory {work}/pt%d 0x%x 0x%x", $slot+1, {sym["module_pt"]}, {sym["module_pt"]+PAGE}
 end
 continue
@@ -110,7 +110,7 @@ commands
 silent
 if $rsi
   set $live = $rsi
-  set $owned = (unsigned long*)$rdi
+  set $owned = (unsigned int*)$rdi
 else
   eval "dump binary memory {work}/wipe%d 0x200000 0x%x", $slot, 0x200000+$live*4096
 end
@@ -184,11 +184,15 @@ end
         # the initializer has run and the process may already use .tbss.
         require(read("tls")[n:] == bytes(m-n) and read("init")[:n] == self.data[off:off+n],
                 "TLS template or .tbss")
-        pfns = struct.unpack(f"<{count}Q", read("pfns"))
+        pfns = [x*PAGE for x in struct.unpack(f"<{count}I", read("pfns"))]
         require(len(set(pfns)) == count and all(0x200000 <= p < 128<<20 and p%PAGE == 0 for p in pfns),
                 "heap ownership")
-        require([(a, state) for i, a, state in given if i == slot] ==
-                [(p, state) for p in pfns for state in (2, 1)], "heap free or second free")
+        releases = [(a, state) for i, a, state in given if i == slot]
+        expected = [(p, state) for p in pfns for state in (2, 1)]
+        require(releases[:len(expected)] == expected, "heap free or second free")
+        released_work = releases[len(expected):]
+        require(len(released_work) == 208 and len(set(p for p,s in released_work if s==2)) == 208
+                and not set(p for p,s in released_work).intersection(pfns), "workspace release")
         start = read("start")
         frames = {p: start[i*PAGE:(i+1)*PAGE] for i, p in enumerate(pfns[:self.count])}
         apps.verify_tables(frames, self.pages, sym)
@@ -344,8 +348,8 @@ def module(qemu, kernel, what):
     # Change only the first descriptor, before the physical map is parsed.
     # These are not ELF files. An out-of-window descriptor and a low-address
     # descriptor must be rejected before either byte range is mapped.
-    base = {"window": (0x400000, 0x400010), "ram": (0x500, 0x510),
-            "oversize": (0x200000, 0x7fcc000), "reversed": (0x200010, 0x200000)}[what]
+    base = {"window": (0x2400000, 0x2400010), "ram": (0x500, 0x510),
+            "oversize": (0x200000, 0x7fc3000), "reversed": (0x200010, 0x200000)}[what]
     serial, _, _, _ = apps.run(qemu, kernel, [HELLO, HELLO], bad_module=base)
     require(serial == b"ELF REJECT 44\n"+apps.success(HELLO), what+" module bound")
     print(f"module {what} | reject 44 | ELF REJECT 44 + next OK")

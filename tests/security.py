@@ -164,10 +164,14 @@ def user_tests(goose, qemu):
     cmp ${trial}, %r11
     jne 9f
     orq $4, WINDOW+4096
-    orq $4, pd(%rip)
-    mov $page_state, %eax
-    shr $12, %eax
-    orq $4, kernel_pt(,%rax,8)
+    orq $4, pd+128(%rip)
+    mov pd+128(%rip), %rax
+    and $-5, %rax
+    mov %rax, scratch_pt+56(%rip)
+    invlpg 0x207000
+    orq $4, 0x207000
+    movq $0, scratch_pt+56(%rip)
+    invlpg 0x207000
 9:""", state_error)
     stack = "mov %rax, WINDOW+12288+24"
     for side, offset in (("low", 16), ("high", 32)):

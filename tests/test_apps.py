@@ -25,8 +25,8 @@ WAIT = "result = console_write("
 INIT = "construct(file, buf, next, launch);"
 FIXTURES = {
     "irq": (SYS, WAIT, "if frame[11] == 257 && hold_ticks() == 0 { return 1; }\n        "+WAIT),
-    "heap": (SYS, "app_window(owned[0], count);\n        for i in next-old",
-             "app_window(owned[0], count); buf[(count-1)*PAGE] = 90;\n        for i in next-old"),
+    "heap": (SYS, "map_owned(count);\n        for i in next-old",
+             "map_owned(count); buf[(count-1)*PAGE] = 90;\n        for i in next-old"),
     "dirty": (IMAGE, INIT, "buf[nframes*PAGE-1] = 90;\n    "+INIT),
 }
 
@@ -38,7 +38,7 @@ def cases():
     for n in (*range(1, 33), *range(36, 44)):
         line, = re.findall(r"^ +if .*?\{ return "+str(n)+r"; \}$", source, re.M)
         # Retain division by zero safety while dropping the power-of-two guard.
-        weaker = line.replace("if ", "if (").replace(" {", ") && false {")
+        weaker = line.replace("if ", "if (", 1).replace(" { return", ") && false { return")
         if n == 25:
             weaker = "        if alignment == 0 { return 25; }"
         yield f"check-{n}", str(n), LOADER, line, weaker
@@ -81,9 +81,9 @@ def cases():
     yield "EFER.SCE-exit", "hello", ENTRY, "and $-2, %eax", "nop"
     yield "flags", "hello", ENTRY, "movq $0x202,", "movq $2,"
     yield "kstack", "hello", ENTRY, "mov $1024, %ecx", "mov $1, %ecx"
-    yield "close", "abi", IMAGE, "app_window(owned[0], 0);", ""
-    yield "dirty-entry", "dirty", IMAGE, "buf[i] = 0; }\n    put64(buf, 0", "buf[i] &= 255; }\n    put64(buf, 0"
-    yield "dirty-exit", "abi", IMAGE, "buf[i] = 0; }\n    for i in nframes", "buf[i] &= 255; }\n    for i in nframes"
+    yield "close", "abi", IMAGE, "map_owned(0);", ""
+    yield "dirty-entry", "dirty", IMAGE, "vm_wipe(buf,i*PAGE); }\n    put64(buf, 0", "buf[i*PAGE] &= 255; }\n    put64(buf, 0"
+    yield "dirty-exit", "abi", IMAGE, "vm_wipe(buf,i*PAGE); }\n    for i in nframes", "buf[i*PAGE] &= 255; }\n    for i in nframes"
     yield "still-live", "abi", SYS, "app_live = false;\n        return 1;", "app_live = true;\n        return 1;"
     yield "double-free", "hello", IMAGE, " || give_page(states, addr)", ""
     for name, old, new in (
@@ -121,8 +121,8 @@ def cases():
     yield "p3-shrink-zero", "shrink", SYS, "let index = count+i;\n            put64(buf, leaf_offset((next+i)*PAGE), 0);\n            for j in PAGE { buf[index*PAGE+j] = 0; }", (
         "put64(buf, leaf_offset((next+i)*PAGE), 0);")
     yield "p3-shrink-double", "shrink", SYS, " || give_page(states, addr)", ""
-    yield "p3-reserve", "oversize", "src/pages.goose", "stop <= 0x400000", "stop <= states.len*PAGE"
-    yield "p3-window", "window", IMAGE, "last > 0x400000 || ", ""
+    yield "p3-reserve", "oversize", "src/pages.goose", "stop <= 0x2400000", "stop <= states.len*PAGE"
+    yield "p3-window", "window", IMAGE, "last > 0x2400000 || ", ""
     yield "p3-ram", "ram", IMAGE, " || !module_ram[module_index-1]", ""
     yield "p3-name", "name", IMAGE, "end-begin >=", "end-begin >"
     yield "p3-window-close", "hello", IMAGE, "module_window(0, 0);", ""

@@ -9,7 +9,7 @@ let VM_PAGES = VM_GROUPS*512;
 let DYN_PAGES = 4096;
 fn vm_limit() -> i64 { return if pie { DYN_PAGES } else { VM_PAGES }; }
 fn vm_bytes() -> i64 { return vm_limit()*PAGE; }
-let VM_PT = 0xa00000;
+let VM_PT = 154*0x200000;
 let VM_LIST = VM_PT+VM_GROUPS*PAGE;
 let VM_DATA = VM_LIST+VM_GROUPS*PAGE;
 var vm_table: i64;
@@ -18,6 +18,7 @@ var tables: i64[VM_GROUPS];
 var records: i64[VM_GROUPS];
 
 var vm_used: i64;
+fn private_pages() -> i64 { return nframes+vm_used+2*groups; }
 var vm_broken: bool;
 extern fn vm_alias(slot: i64, physical: i64);
 
@@ -40,8 +41,8 @@ fn vm_source(buf: const u8[:], va: i64) -> i64 {
     let table = tables[slot/512];
     let mask = ~(0x60 as u64);
     let rec = elf64(buf,VM_LIST+8*slot);
-    if (rec & 7) == 0 || (elf64(buf,0) & mask) != ((owned[1] as u64) | 7) ||
-        (elf64(buf,PAGE) & mask) != ((owned[2] as u64) | 7) ||
+    if (rec & 7) == 0 || (elf64(buf,0) & mask) != ((physical(1) as u64) | 7) ||
+        (elf64(buf,PAGE) & mask) != ((physical(2) as u64) | 7) ||
         (elf64(buf,2*PAGE+8*(VM_DIR+slot/512)) & mask) != ((table as u64) | 7) ||
         (elf64(buf,VM_PT+8*slot) & mask) != vm_leaf(rec) { return -1; }
     return VM_DATA+slot*PAGE+va%PAGE;
@@ -183,7 +184,10 @@ fn vm_map(buf: u8[:], states: u8[:], va: u64, size: u64, prot: u64,
         if elf64(buf,VM_LIST+8*(first+i)) == 0 { needed += 1; }
         else if (flags & 0x100000) != 0 { shrink_tables(buf,states,previous); return -17; }
     }
-    if vm_used+needed > vm_limit() { return -12; }
+    if vm_used+needed > vm_limit() || private_pages()+needed > page_cap {
+        shrink_tables(buf,states,previous);
+        return -12;
+    }
     // Bit 3 marks newly reserved frames until the entire range is available.
     // Existing frames are reused only after the last fallible operation.
     for i in pages {

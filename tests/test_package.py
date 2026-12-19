@@ -32,8 +32,8 @@ CHANGES=[
     ('setuid','v->mode>0777','v->mode>07777'),
     ('noexec','!(v->mode&0100) || ',''),
     ('node-limit','MAX_NODES=31','MAX_NODES=32'),
-    ('file-limit','MAX_BODY=61440','MAX_BODY=65536'),
-    ('output-limit','MAX_OUTPUT=1572864','MAX_OUTPUT=1835008'),
+    ('file-limit','MAX_BODY=2097152','MAX_BODY=2101248'),
+    ('output-limit','MAX_OUTPUT=4194304','MAX_OUTPUT=4259840'),
     ('deflate-check','==__builtin_bswap32(le32(p+len-4))','!=0'),
     ('meta-ref','block!=v->child ||','','large.h'),
     ('meta-cut','if(n<=0x8000','if(n==0xa001) n=0x8200; if(n<=0x8000','large.h'),
@@ -102,7 +102,7 @@ def compare(qemu,case,arg='',launcher=LAUNCH):
             require(image.read_bytes()==content,'modified package')
         cmd='avis-run tmp'+(' '+arg if arg else '')
         actual=guest.run(qemu,'avis-kernel',[image,launcher,launcher],cmd,
-                         shift=2 if large else 5,fd=(1 if valid else 2) if launcher==LAUNCH else 0)
+                         shift=(0 if case in ('file-limit','output-limit') else 2) if large else 5,fd=(1 if valid else 2) if launcher==LAUNCH else 0)
         pattern=rb'APP BEGIN\n'+re.escape(want[0]+want[1])+rb'\nAPP EXIT '+str(want[2]).encode()+rb' REAP [1-9][0-9]* OK\n'
         if not re.fullmatch(b'(?:'+pattern+b'){2}',actual):
             if launcher!=LAUNCH:
@@ -112,7 +112,7 @@ def compare(qemu,case,arg='',launcher=LAUNCH):
                 else:
                     require(actual.count(b'invalid AppImage\n')==0,repr(actual))
                     if large:
-                        if case in ('node-limit','file-limit'):
+                        if case in ('node-limit','file-limit','output-limit'):
                             require(actual.count(b'extract error\n\nAPP EXIT 1 ')==2,repr(actual))
                         else:
                             require(actual.count(b'Merhaba\nAPPDIR=tmp/avis-appimage-1-0\n\nAPP EXIT 0 ')==2,repr(actual))
@@ -157,6 +157,12 @@ if __name__=='__main__':
         print(case,len(build_large(case)),'bytes, 31 inodes, chained metadata, AppRun fragment',flush=True)
         compare(qemu,case,'42')
         extracted.verify(qemu,case)
+    with TemporaryDirectory(dir='build') as folder:
+        path=Path(folder)/'image'
+        path.write_bytes(build_large('libc'))
+        output=guest.run(qemu,'avis-kernel',[path,LAUNCH,LAUNCH],'avis-run tmp 42',shift=0,fd=1)
+        require(re.fullmatch(rb'(APP BEGIN\nMerhaba\n\nAPP EXIT 42 REAP \d+ OK\n){2}',output),repr(output))
+        print('Type 2 libc AppRun',Path('build/hello-libc').stat().st_size,'bytes, exit 42 twice',flush=True)
     for case in BAD:
         compare(qemu,case)
     for change in CHANGES:
