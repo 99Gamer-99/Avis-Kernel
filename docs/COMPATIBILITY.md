@@ -61,10 +61,16 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | appimage-fixture | v1 | AppImage | kısmen | Kendi Type 2 paketimiz, statik AppRun, PID eşlemesi, en çok 14 ek argüman. Küçük paket bağlantı sınamaları, FUSE ve Type 1 yok | [Çalıştırıcı ve doğrudan AppRun](../tests/test_package.py) |
 | adopt | 1 | süreç | çalışıyor | PID 1 çıkar, PID 2 ebeveynsiz çalışır, PID 3 sonucunu bekler | [Çıkış sırası](../tests/processes.py) |
 | disk-wide | 2 | disk | çalışıyor | AD02, 32 nesne, 4096 bayt, statik ELF, yarım imaj ve yazma sırasında QEMU kesintisi | [İki sürüm](../tests/wide.py) |
+| disk-large | 3 | disk | çalışıyor | AD03, iki sürüm, 32 nesne, LBA28, boş sektörlere kadar veri, 16 MiB statik ELF yükleme sınırı. AD01 ve AD02 otomatik dönüştürülmez | [Kalıcılık, kesinti ve dolu disk](../tests/large.py) |
+| Multiboot | 1 | bellek | çalışıyor | QEMU 128 MiB–8 GiB ve ek 16 GiB açılışı. CPUID genişliği ve 1 TiB adres sınırı, bitişik durum alanı gerekli | [RAM ve yüksek adresler](../tests/boot.py) |
 | net-double | 1 | ağ | çalışıyor | Aynı yerel porta iki eşzamanlı istek, üçüncü bağlantı EBUSY | [Ters cevap sırası](../tests/network.py) |
 | dyn-fork | 1 | süreç | çalışıyor | AVFS ile PIE ebeveyn ve çocuk, geçersiz execve sonrası devam | [Dinamik deney](../tests/dynamic.py) |
 | hello-static | ISO | BIOS | çalışıyor | QEMU sanal CD, VGA ve seri kanal. Gerçek aygıt denenmedi | [Açılış](../tests/hardware.py) |
 | large-zlib, large-xz | 2 | AppImage | kısmen | Üretilen iki paket, 31 kayıt, tek fragment, statik AppRun. Üçüncü taraf denenmedi | [Üretici](../tests/appimage/large_fixture.py) ve [çalıştırma](../tests/test_package.py) |
+| large-elf | 1 | statik ELF | çalışıyor | AD03 üzerinden 16 MiB, 15 MiB sabit veri. Dinamik yorumlayıcı sınırı ayrı | [Diskten yükleme](../tests/large.py) |
+| libc AppRun | 2 | AppImage | kısmen | Kendi Type 2 paketimizde 856.664 baytlık çalıştırılabilir dosya. Girdi ve tek dosya 2 MiB, toplam 4 MiB | [İki yürütme](../tests/test_package.py) |
+| avis_disk | 1 | ana sistem | çalışıyor | Çevrimdışı AD01 ve AD02 aktarımı, üç biçimde durum ve bütünlük. AD01 içerik CRC'si yok | [Komutlar](DISK_TOOLS.md) · [Kesinti](../tests/disk_tools.py) |
+| quota | 1 | süreç | çalışıyor | Avis'e özel 0x4156. Sayfa ve PIT kesmesi cinsinden süreç başına sınır, ayrıca aile başına 100 kesme | [Kota sınamaları](../tests/quotas.py) |
 
 Tüm satırların kapsamı [çalışma durumunda](IMPLEMENTATION_STATUS.md)
 belirtilen tek işlemcili QEMU profilidir. Konuk doğrudan ana sistemin dosya

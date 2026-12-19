@@ -7,8 +7,11 @@ adresindeki 4000 baytı okur. PS/2 ABD tuş dizisi, Enter ve Backspace
 desteklenir. Ek ölçümde `-serial none -vga std` ile iki açılışta da
 seri aygıt olmadan aynı VGA içeriği okundu. BIOS'un metin modunu ve set 1 çevirisini hazırlaması gerekir.
 
-`make disk-test` yalnızca projenin `build/` altındaki AD01 ve AD02 kalıplarını
-birincil IDE master olarak bağlar. ATA PIO yoklamalıdır. Bu sürücü DMA kullanmaz.
+`make disk-test` yalnızca projenin `build/` altındaki AD01, AD02 ve AD03 kalıplarını
+birincil IDE master olarak bağlar. ATA PIO yoklamalıdır. QEMU PIIX
+IDE'de IDENTIFY yanıtı 256 adet 16 bitlik sözcükle, veri sektörü ise
+128 adet 32 bitlik sözcükle aktarılır. Her DRQ için 512 bayt taşınır.
+Bu sürücü DMA kullanmaz. Diğer denetleyicilerde 32 bit PIO sınanmadı.
 Gerçek makinede `avis-run disk` açılış seçeneğini kullanmayın.
 ISO tanımı disk yazmayı etkinleştirmez.
 

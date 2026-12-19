@@ -25,9 +25,9 @@ Saat sayacından türetilen baytlar tahmin edilebilir. `AT_RANDOM` ve
 | --- | --- | --- |
 | Çekirdek bütünlüğü | Kullanıcı işlemi kodu, sabitleri veya ayırıcıyı değiştirebilir | P1. Kullanıcı erişimini, çekirdek yazmasını ve veri yürütmeyi ayrı ayrı reddet |
 | Süreçler arası gizlilik | Ortak eşleme veya eski sayfa içeriği veri açığa çıkarır | P1. Özel köklerde aynı sanal adrese farklı değer yaz, iade edilen çerçeveyi temizle |
-| Kullanıcı dosyaları | İzinsiz okuma, yazma veya silme | P2–P4. AVFS ve AD01 denetimleri aşağıda, çok kullanıcılı izinler bekliyor |
+| Kullanıcı dosyaları | İzinsiz okuma, yazma veya silme | P2–P4. AVFS ve disk denetimleri aşağıda, çok kullanıcılı izinler bekliyor |
 | Açılış zinciri | İmge ya da güncelleme değiştirilir | P5. Şimdi yükleyiciye güvenilir, imza ve geri alma önlemleri Aşama 6'ya ait |
-| Kaynaklar | Bir görev bellek, CPU veya tanıtıcıları tüketir | P1'de ayırıcı tükenmesi ve hatalı görevden geri alma sınanır. Statik ELF için sayfa ve süre sınırı var. Genel kota ve adil paylaşım sonraki aşamalarda |
+| Kaynaklar | Bir görev bellek, CPU veya tanıtıcıları tüketir | P1'de ayırıcı tükenmesi ve hatalı görevden geri alma sınanır. Statik ELF için sayfa ve süre sınırı var. [PID sınırları](ARCHITECTURE.md#süreç-kotaları) özel belleği ve işlemci süresini kapsar. Ortak alanlar için ayrı tavanlar var. Adil paylaşım garantisi yok |
 
 ## Saldırgan varsayımı
 
@@ -67,7 +67,7 @@ Gerçek aygıtlar, DMA ve firmware doğrulanmadı.
 
 | Girdi ve aşama | Ölçülen koruma | Açık kalan |
 | --- | --- | --- |
-| 3 · Yollar, tanıtıcılar ve disk | [AVFS](../tests/fileio.py) kökte kalır. [AD01](../tests/disk.py) 8 sektör, sahiplik, uzunluk ve kayıt ilişkilerini sınar | Disk yalnız özel QEMU imajıdır. AD01 için kesinti kurtarması yok. [AD02](../tests/wide.py) iki sürüm ve CRC ile yarım imajı sınar |
+| 3 · Yollar, tanıtıcılar ve disk | [AVFS](../tests/fileio.py) kökte kalır. [AD01](../tests/disk.py) 8 sektör, sahiplik, uzunluk ve kayıt ilişkilerini sınar | Disk yalnız özel QEMU imajıdır. AD01 için kesinti kurtarması yok. [AD02](../tests/wide.py) ve [AD03](../tests/large.py) iki sürüm ve CRC ile yarım imajı sınar |
 | 3 · Kullanıcı belleği ve süreç | [VMA](../tests/vm.py) ve [süreç](../tests/processes.py) birlikte sınanır. Özel sayfalar kopyalanır, dosya konumu paylaşılır | Çok çekirdekli eşzamanlılık ve genel hesap sistemi yok |
 | 3 · Soket ve paket | [Paket sınamaları](../tests/network.py) hedef, tampon, port, sıra, uzunluk ve sağlama toplamını denetler. Tek çıkış 10.0.2.2 ve deney portudur | Yerel eş güvenilir. Kayıp, yoğun trafik, kötü niyetli aygıt, DMA yalıtımı ve genel ağ erişim politikası sınanmadı |
 | 3 · Yorumlayıcı ve kitaplık | [PIE ve yorumlayıcı](../tests/dynamic.py) yol, izin, ELF yapısı ve bütçe denetiminden geçer. Hata ardından sağlam program yürür | Test kitaplıklarının içeriğine güvenilir. İmza denetimi yok. PIE ve ld.so adreslerinin tahmin edilemezliği kanıtlanmadı |

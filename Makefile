@@ -55,7 +55,8 @@ fault-test:
 	python3 tests/test_boot.py $(abspath $(GOOSE)) $(QEMU)
 
 memory-test: avis-kernel
-	python3 tests/boot.py $(QEMU) avis-kernel --ram 512
+	for ram in 128 512 1024 4096 8192; do python3 tests/boot.py $(QEMU) avis-kernel --ram $$ram || exit 1; done
+	python3 -B tests/ram.py $(abspath $(GOOSE)) $(QEMU)
 	python3 tests/boot.py $(QEMU) avis-kernel --module
 
 security-test: avis-kernel
@@ -65,9 +66,10 @@ FAULT_PROGS := $(addprefix build/,READ WRITE SPIN BRK_HIGH BRK_SHRINK HEAP_NX MP
 app-test: build/hello-libc build/libc-contract build/brk-limit build/fp $(FAULT_PROGS) avis-kernel build/hello-static build/hello-exit170 build/contract
 	python3 -B tests/apps.py $(QEMU) avis-kernel
 	python3 -B tests/libc.py $(QEMU) avis-kernel
+	python3 -B tests/size_limits.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/test_apps.py $(abspath $(GOOSE)) $(QEMU)
 
-test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test
+test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test
 
 .PHONY: read-test mmap-test
 .NOTPARALLEL: test
@@ -99,13 +101,21 @@ build/hello-math: tests/progs/hello-math.c Makefile | build
 net-test: build/net-double avis-kernel build/net-echo build/net-contract build/net-http build/net-udp build/net-pair
 	python3 -B tests/network.py $(abspath $(GOOSE)) $(QEMU)
 
-.PHONY: disk-test
+.PHONY: disk-test disk-tools-test
+disk-tools-test: avis-kernel build/disk-wide build/tiny build/file-write
+	python3 -B tests/disk_tools.py $(QEMU)
+
 build/tiny: tests/progs/hello-static.S Makefile | build
 	$(CC) $(PROGFLAGS) -Wl,-z,noseparate-code $< -o $@
 
-disk-test: build/disk-wide build/tiny avis-kernel build/file-write build/disk-contract build/fork-map build/hello-static
+disk-test: build/large-elf build/disk-large build/hello-libc build/disk-wide build/tiny avis-kernel build/file-write build/disk-contract build/fork-map build/hello-static
 	python3 -B tests/wide.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/disk.py $(abspath $(GOOSE)) $(QEMU)
+	python3 -B tests/large.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: quota-test
+quota-test: build/quota build/hello-static build/SPIN avis-kernel
+	python3 -B tests/quotas.py $(abspath $(GOOSE)) $(QEMU)
 
 .PHONY: process-test
 process-test: build/adopt avis-kernel build/hello-static build/hello-libc build/exec-test build/fork-tree build/fork-fault build/proc-contract build/clone-contract build/fork-map build/rotation
@@ -154,7 +164,7 @@ build/fp: tests/progs/fp.S Makefile | build
 	$(CC) $(filter-out -s,$(PROGFLAGS)) $< -o $@
 
 .PHONY: appimage-test
-appimage-test: avis-kernel build/tmp-limit build/avis-appimage build/app-code build/hello-static
+appimage-test: build/hello-libc avis-kernel build/tmp-limit build/avis-appimage build/app-code build/hello-static
 	python3 -B tests/appimage/make_fixture.py
 	python3 -B tests/tmp_limits.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/test_package.py $(CC) $(QEMU)

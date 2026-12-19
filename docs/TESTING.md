@@ -5,7 +5,7 @@ Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlana
 Windows hedefi seçili programlar, tüm Windows değil.
 
 Proje kökünde `make clean && make && make test` çalıştırın. Son komut aşağıdaki
-yedi kontrolün ardından sekiz ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
+yedi kontrolün ardından on ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
 ve hangi çağrıda hangi yazmaçların korunacağını gösterir.
 
 ## Kısa özet
@@ -16,10 +16,10 @@ ve hangi çağrıda hangi yazmaçların korunacağını gösterir.
 | `make check` | Goose birim testleri + ELF/Multiboot yerleşimi | Çıkış kodu `0` |
 | `make boot-test` | 128 MiB, modülsüz çekirdek | Gönüllü ve zorunlu geçişler, sayfalar, Ring 3, seri günlük ve son işlemci durumu |
 | `make abi-test` | Aynı assembly nesneleriyle ayrı test ikilisi | Yazmaçlar, yığın hizası ve COM1 sözleşmesi geçer |
-| `make memory-test` | 512 MiB ve ayrıca 128 MiB + 2 MiB modül | Her iki açılış ve tüm çerçeve kayıtları doğrulanır |
+| `make memory-test` | 128 ve 512 MiB, 1, 4 ve 8 GiB, ayrıca 128 MiB + 2 MiB modül | Her açılışta tüm çerçeve kayıtları doğrulanır. 12 bozma geri alınınca geçer |
 | `make fault-test` | 39 geçici kopyada birer kasıtlı hata | Her kopyayı açılış denetimi beklenen nedenle reddeder |
 | `make security-test` | 31 ek bozma, çekirdek duruşları, derleyici ve belge kontrolleri | Her doğru örnek beklenen sonucu verir ve hatalı eşinin denetimi başarısız olur |
-| `make app-test` | Linux ve Avis karşılaştırması, 63 bozuk ELF, sayfa ve çağrı denetimleri | Baytlar ve çıkış kodları eşit, 182 bozma beklenen nedenle yakalanır ve geri alınınca geçer |
+| `make app-test` | Linux ve Avis karşılaştırması, 67 bozuk ELF, sayfa ve çağrı denetimleri | Baytlar ve çıkış kodları eşit, 187 bozma beklenen nedenle yakalanır ve geri alınınca geçer |
 
 İlk iki kontrol aynı `avis-kernel` dosyasını kullanır. `make check` dosyanın *yapısını* denetler,
 `make boot-test` ise işlemcinin gerçekten 64 bit modda açılıp beklemeye geçtiğini
@@ -50,8 +50,37 @@ Asıl çekirdek `-S` ile duraklatılmış başlar. GDB testin geçici dizinindek
 özel Unix soketinden QEMU’ya bağlanır. TCP portu açılmaz. `objdump` o an
 sınanan ikilideki komut adreslerini verir. GDB donanım kesme noktalarıyla
 aynı açılışı gözler, `idle` girişinde ayrılır. QMP son duruşu okur.
-GDB yoksa, 6 saniyede bitmezse veya beklenen gözlemler eksikse test başarısız
+512 MiB üstünde GDB süresi 30 saniye, betik alarmı 40 saniyedir.
+GDB yoksa, süresinde bitmezse veya beklenen gözlemler eksikse test başarısız
 olur. Ayrı ABI ikilisi kesme deneyi içermediğinden GDB kullanmaz.
+
+### Sürelerin ayrılması
+
+18 Aralık ölçümünde 128 MiB ile altı olağan açılışta GDB 1,273–1,488
+saniye sürdü. Önceki zaman aşımına konu olan ilk çiftteki B üst koruması
+ve temizlenmemiş veri deneyleri üçer kez tekrarlandı. Altı deneme
+1,345–1,488 saniyede beklenen hatayı yakaladı. GDB başlatma yaklaşık
+0,12 saniye, bağlantı ve kesme noktaları toplamı 0,008 saniyenin altında,
+TCG yürütmesi ve gözlem 1,199–1,346 saniyeydi. Bunlarda disk veya
+uygulama modülü yoktur. Önceki iki olayın kesin nedeni bilinmiyor.
+
+GDB kapalıyken 50 ms arayla QMP üzerinden yürütme adresi örneklendi.
+8.371.200 baytlık AD03 yazma ve yeniden okuma deneyinde en sık görülen
+işlev `ata_io` idi. Aynı konukla yazma 6,331’den 5,301 saniyeye, yeniden
+okuma ve alanı kullanma 6,902’den 4,200 saniyeye indi. Tam 16 MiB dosyadan
+çalıştırma ve sonraki küçük modülün bitişi, sayfa işlemleri iyileştirilince
+6,765’ten 4,760 saniyeye indi. Bunlar tek makinede ölçülen duvar süreleridir.
+Ek örnekleyici seri çıkıştan sonra olağan duruş denetimini çağırır.
+
+Açılış GDB sınırı ile QMP duruş beklemesi ayrı ayrı 6 saniyedir.
+[Konuk akış gözlemcisi](../tests/guest.py) büyük diskten yürütmenin
+çıkış kodunu ve yazılan bayt sayısını GDB ile izler. Burada önceden
+tanımlı 27 saniyelik akış sınırı geçerlidir. Ek dört izleme noktasıyla
+sayfa iyileştirmesi öncesinde bu sınır bir denemede doldu. Sonrasında
+aynı ölçüm 20,818 saniyede bitti. TCG altında izleme ek yük getirir.
+Bu ölçümler bekleme sınırlarını değiştirmez.
+
+### Çıktı karşılaştırması
 
 İki temiz derlemeyi karşılaştırmak için proje kökünde çalıştırın.
 
@@ -134,7 +163,7 @@ QEMU bulunamazsa `make QEMU=/tam/yol/qemu-system-x86_64 boot-test` kullanın.
 | --- | --- | --- |
 | 1. INT3 ve PIT, ardından iki yenilenme boyunca maske | 15 yazmaç, RSP, CF ve DF korunur, maske açıkken sayaç durur | `IRQ 1`…`IRQ 4` ve `IRET OK MASKED 0` |
 | 2. Etkin Goose çağrısı, ardından iki kesilebilir döngü | İki kesme tek isteğe dönüşür. Her görev diğerinden sonra aynı yığında ilerler | `BUSY EXIT`, `DEFER 2 -> A`, `PREEMPT A1`…`PREEMPT B3`. Altı kayıt ve dört geri yükleme eşleşti |
-| 3. Tükenmeye dek sayfa ayırma ve iade | Uygun sayfalar benzersiz, 4 KiB hizalı, geri alınabilir. İkinci iade reddedilir | Modülsüz 128 ve 512 MiB için 32.224 ve 130.528 çerçeve. Modüllü 128 MiB’de imge yerleşimine bağlı Multiboot hesabıyla eşleşen sayı bu sürümde 31.766 çerçeve. `EXHAUST REUSE OK` |
+| 3. Tükenmeye dek sayfa ayırma ve iade | Uygun sayfalar benzersiz, 4 KiB hizalı, geri alınabilir. İkinci iade reddedilir | 128, 512, 1024, 4096 ve 8192 MiB için sırayla 32.215, 130.495, 261.535, 1.047.711 ve 2.096.030 boş çerçeve. Modüllü 128 MiB’de bu yerleşimle 31.811 çerçeve. `EXHAUST REUSE OK` |
 | 4. Ring 3’te A’nın koduna yazması | A durur, B devam eder, çekirdek kontrolü geri alır | `USER A 42`, `USER B 1`, `PF A WRITE RX STOP`, `USER B 2 EXIT`, `RECLAIM 14 ISOLATION OK` ve `RAX=0x41564953` |
 
 - Her iki PIT yenilenmesinde GDB ile `RFLAGS.IF=1`, sayaç 4, ana PIC
@@ -160,8 +189,22 @@ QEMU bulunamazsa `make QEMU=/tam/yol/qemu-system-x86_64 boot-test` kullanın.
   eşleştirir. Aynı komutta ilerlemeden yinelenen özdeş kayıt bir kez sayılır.
 - Testçi `pmemsave` ile ilk 2 MiB’yi okur. Kullanılabilir çerçeveleri
   Multiboot kayıtlarından bağımsız hesaplar, çakışan rezervasyonları ve
-  modül sayfalarını çıkarır. 131.072 durum baytının tamamı ve seri sayı
-  eşleşmelidir. Modüllü toplam imgenin yerleşimine göre değişebilir.
+  modül sayfalarını çıkarır. Durum dizisinin ve tablo sayfalarının
+  aralığını, eşleme adreslerini ve izinlerini de denetler. Her fiziksel
+  çerçevenin durumu ve seri toplam eşleşmelidir. Modüllü toplam imgenin
+  yerleşimine göre değişebilir.
+- `EXHAUST` tüm kayıtları ayırıp iade eder. Her fiziksel sayfaya veri
+  yazmaz. 4 ve 8 GiB’da 14 çerçeve `0x100000000` adresinden itibaren
+  seçilir. Sekiz deneyde desen, sıfırlama, kullanıcı verisi, kökler ve
+  bırakılan sayfalar fiziksel bellekten sınanır. Ek 16 GiB koşusu için
+  aynı açılış komutuna `--ram 16384` verilir.
+- [Bellek bozmaları](../tests/ram.py) modül, ayrılmış kayıt ve ilk 2 MiB
+  çakışmasını, kayıt taşmasını, tablo alanını, durum dizisinin sahipliğini, işlemci
+  genişliğini, pencereyi ve tek baytlık RAM
+  rezervasyonunu ayrı ayrı sınar. Son üç deney QEMU’da yüksek çerçeve
+  yerine düşük çerçeve seçer, PCI boşluğunda bir sayfayı serbest gösterir
+  veya NX iznini kaldırır. Her birinde özgün sürüm geri yüklenince
+  aynı denetim geçmelidir.
 - Sekiz kullanıcı deneyinin her birinde iki INT 128, bir ihlal ve son
   INT 128 beklenir. Aralarında çekirdekten INT 49 ile geçiş yapılır.
   QEMU izinden farklı CR3 kökleri, dönüş yığınları, CR0.WP, EFER.NXE,
@@ -446,9 +489,9 @@ dönüş alanı doğrudan `iretq` öncesindeki durumla karşılaştırılır.
 | [Çekirdek okuma ve yazma](../tests/progs/fault.S) | Sayfa hatası 14/5 ve 14/7, sonraki program çıkışı 0 | QEMU işlemci izi, CR2 ve seri kayıt |
 | Tek başına `SPIN` | 0 sistem çağrısı ve tam 100 kullanıcı zamanlayıcı kesmesi, ardından `FAULT 32 0` | GDB çağrı kaydı ve QEMU izinde yalnız uygulama aralığındaki Ring 3 kesmeleri, vektör 32 ve hata 0 |
 | `SPIN` ve ardından `hello-static` | Aynı açılışta ilk görev durur, ikinci görev `Merhaba` yazar ve 0 döner | İki modüllü açılışın seri kaydı ve çekirdeğin başarı imzası |
-| Yığın başlığı yok, hizasız başlangıç, başlık kopyası, 64 ve 256 sayfa, tam 1 MiB dosya | NX, doğru izinler ve içerik, çıkış 0 | Fiziksel sayfa dökümü |
+| Yığın başlığı yok, hizasız başlangıç, başlık kopyası, 64, 256 ve 4096 sayfa, tam 16 MiB dosya | NX, doğru izinler ve içerik, çıkış 0 | Fiziksel sayfa dökümü |
 
-`malformed` sabit `0x41564953` tohumu ve v1 dosyasından 63 örnek üretir.
+`malformed` sabit `0x41564953` tohumu ve v1 dosyasından 67 örnek üretir.
 Önceki 42 durumun dosya ve sayfa eşikleri yeni üst sınırlara uyarlandı.
 Ret kodları 1–12 kimlik ve başlık, 13–15 tablo sınırları, 16–18 desteklenmeyen
 yükleme istekleri, 19 boş veya tekrarlı TLS, 20–26 boyut, adres ve hizalama, 27–30 izin, çakışma ve
@@ -456,13 +499,19 @@ sayfa bütçesi, 31–32 çalıştırılabilir yük ve giriş, 33 dosya ve 34 ku
 sınırıdır. 36–40 TLS boyu, dosya, adres, hiza ve kapsayan yükü sınar.
 41–43 RELRO aralığı, tekrarı ve yazılabilir bir yükte olma koşuludur.
 Ayrıca dört ayrı modül tanımlayıcısı (pencere, RAM, aşırı son, ters aralık)
-44 ve 64 baytlık dosya adı 45 ile reddedilir. Bunlar 63 dosyaya dahil değildir.
+44 ve 64 baytlık dosya adı 45 ile reddedilir. Bunlar 67 dosyaya dahil değildir.
+63 önceki örneğe büyük W+X, taşan sanal son adres, fazla BSS ve taşan
+dosya aralığı eklenir. 16 MiB + 1 bayt ayrıca dosya sınırını sınar.
 Her satır dosya adını, beklenen ve ölçülen hatayı yazar. Aynı açılıştaki
 ikinci modülün çalışması zorunludur.
 
 [Bozma sınaması](../tests/test_apps.py) 182 geçici kopyada birer kontrolü
-değiştirir. İlk yedi hedef 252 ayrı bozma içerir (39 açılış, 31 güvenlik,
-182 uygulama). Tekrarlar ve 63 bozuk ELF bu toplama eklenmez.
+değiştirir. [Tam boy görüntü](../tests/size_limits.py) 4096 yük sayfasını,
+9'ar modül ve kuruluş tablosunu ve 208 çalışma sayfasını GDB ile okur.
+Son yaprak ve pencere izinleri, NX, fiziksel ayrıklık ve iade denetlenir.
+İlk yedi hedef 269 ayrı bozma içerir (39 açılış, 12 bellek, 31 güvenlik,
+182 uygulama ve 5 pencere ve sayfa izni). Tekrarlar ve 67 bozuk ELF bu
+toplama eklenmez.
 
 | Bozma | Beklenen tanı |
 | --- | --- |
@@ -507,7 +556,7 @@ yalnız 1’e sekiz bayt yazılır ve 2’ye yazma yoktur.
 | --- | --- | --- |
 | `hello-libc` | Linux ve Avis aynı, boş stderr | `4d6572686162610a`, boş stderr, çıkış 0 |
 | `hello-libc 42` | Linux ve Avis aynı, boş stderr | `4d6572686162610a`, boş stderr, çıkış 42 |
-| Modül | RAM, çekirdek sonrasında, son ≤ 4 MiB, geçici RO/NX | İlk dosya `0x15f000..0x230258`, ikincisi `0x231000..0x302258`. Sonlar hariç |
+| Modül | RAM, çekirdek sonrasında, son ≤ 36 MiB, geçici RO/NX | İlk dosya `0x1ac000..0x27d258`, ikincisi `0x27e000..0x34f258`. Sonlar hariç |
 | Başlangıç | 16 bayt hizalı RSP, iki koruma sayfası, okunabilir auxv işaretçileri | 193 yük ve 16 yığın sayfası, beş tablo, başlangıçta 214 çerçeve |
 | TLS ve RELRO | Başlangıç verisi doğru, `.tbss` sıfır, daralan izinler | FS kurulurken 24 sıfır bayt, `readlinkat` girişinde 56 şablon baytı, çıkışta dört RO/NX sayfa |
 | `brk` | İlk boş sayfa kapalı, heap RW/NX, çıkışta tam iade | 34 ek sayfa, toplam 248 çerçeve her yüklemede silinir ve ikinci iade reddedilir |
@@ -571,7 +620,7 @@ Statik başlangıç yukarıdaki 14 çağrıyla aynıdır.
 | 13 senaryonun uzun yol tekrarı | 1024 baytlık yolu aynı dosyaya çözer | Aynı stdout, stderr ve dönüş kodları. 1025 baytta Avis ENAMETOOLONG verir. |
 | [12 bozma](../tests/test_files.py) | Bozuk kopyada ilgili adım başarısız, özgün ikilide başarı | 12 kez 1 → 0 |
 
-63 bozuk ELF ve 252 önceki bozma ayrı çalışır. Linux bazı bilinmeyen
+67 bozuk ELF ve 269 önceki bozma ayrı çalışır. Linux bazı bilinmeyen
 bayrakları yok sayabildiği için bu vaka Avis'e özgüdür.
 
 19 bozuk AVFS imajının 18 tanesinde AVFS REJECT, aşırı büyük modülde ELF REJECT 33 beklenir. İmza,
@@ -586,7 +635,7 @@ sırayla alır. Konsolla birlikte 32 yuva dolunca sonraki openat çağrısı
 EMFILE döner. `table` son geçerli yuvayı, `EMFILE` taşma sonucunu ve
 `path` yol uzunluğu hatasını sınar. [Büyük AVFS](../tests/volumes.py)
 32 kayıt ve 4 MiB ile açılır. 33 kayıt, 4 MiB + 1 bayt ve fiziksel sonu
-8 MiB üstündeki modül için üç ayrı bozma bulunur.
+40 MiB üstündeki modül için üç ayrı bozma bulunur.
 
 ## Paket 2 · Linux izleri
 
@@ -736,7 +785,7 @@ COM1 başlangıcı AVIS, uygulama çıktısı Merhaba, VGA karakter ve renkleri,
 boşta işlemci durumu ve RAX 0x41564953 kontrol edilir. Kalıp yeniden
 üretilerek baytları karşılaştırılır. Çekirdek ve modülün toplamı 193 sektör
 olduğunda yazıcının 192 sınırı sınanır. ATA aktarımı için [ayrı denetim](../tests/hardware.py)
-LBA sonunu 578 ile sınırlar. Fiziksel aygıt denenmedi.
+IDENTIFY yanıtındaki LBA desteğini, sektör uzunluğunu, alt ve üst kapasite sınırlarını ve gerçek aktarım aralığını sınar. Fiziksel aygıt denenmedi.
 
 ### Paket 8 Linux başlangıç izi
 
@@ -779,7 +828,7 @@ Test moduna göre modüller, argümanlar ve `-icount` değeri değişir.
 
 | Sanal saat | Kullanıldığı deneyler |
 | --- | --- |
-| `shift=0` | AD02 (`wide.img`), yazma kesintisi ve yeniden açılış (`private.img`), normal `avis-run fs arg` kipindeki dinamik çocuk (`dyn-fork`), `mmap-test`, `proc-contract` ve virtio-net |
+| `shift=0` | AD02 (`wide.img`), AD03, yazma kesintisi ve yeniden açılış (`private.img`), normal `avis-run fs arg` kipindeki dinamik çocuk (`dyn-fork`), `mmap-test`, `proc-contract` ve virtio-net |
 | `shift=1` | Ayrı `avis-run dyn` kipindeki PIE (`-cpu qemu64,+rdrand`), `adopt`, `net-contract` ve `net-pair` |
 | `shift=2` | AD01, `fork-map`, geniş AppImage örnekleri ve çıkarılan dosyaların karşılaştırılması |
 | `shift=3` | `net-echo`, kapalı yerel port 42, klavye ve `rotation` zamanlama deneyi |
@@ -799,13 +848,15 @@ Seri başlıklar ve çekirdek çıkış kayıtları program çıktısına dahil 
 | Hedef | Doğrulanan davranış | Bozma |
 | --- | --- | ---: |
 | [read-test](../tests/test_files.py) | 13 senaryo hem özgün hem de 1024 bayt yollarla, 19 eski ret ve üç ek AVFS sınırı | 25 |
-| [mmap-test](../tests/vm.py) | 16 MiB, 2×1000 döngü, koruma, ilk boşluk, 0 canlı çerçeve | 16 |
+| [mmap-test](../tests/vm.py) | 128 MiB ve 8 GiB RAM ile 16 MiB, 2×1000 döngü, koruma, ilk boşluk, 0 canlı çerçeve | 16 |
 | [process-test](../tests/processes.py) | PID 2/3/4, erken çıkış, 17. süreç EAGAIN, CLOEXEC, 2×100 yürütme, doğrudan ve ertelenen kesmede sıra değişimi | 24 |
-| [disk-test](../tests/disk.py) | AD01 kalıcılığı ve [AD02](../tests/wide.py), 32 nesne, 4096 bayt, diskten execve, iki geçersiz kopyada EIO ve iki dönüş yazmacı | 35 |
+| [disk-test](../tests/disk.py) | AD01 kalıcılığı ve [AD02](../tests/wide.py), 32 nesne, 4096 bayt, diskten execve, iki geçersiz kopyada EIO ve iki dönüş yazmacı. [AD03](../tests/large.py) ile dinamik kapasite, geri alma ve 16 MiB ELF | 55 |
 | [net-test](../tests/network.py) | 100 soket, 50 bağlantı, UDP, 2×1 MiB GET, iki eşzamanlı istek, üçüncü bağlantı reddi | 25 |
 | [dynamic-probe](../tests/dynamic.py) | İki PIE 0/42 eşit, 12 ret, kitaplık hatası 127, taban değişimi ve dinamik çocuk | 17 |
-| [hardware-test](../tests/hardware.py) | 4000 bayt VGA, 2×32 satır, PS/2, taşma ve El Torito açılışı | 11 |
-| [appimage-test](../tests/test_package.py) | 0/42/7/132, 27+12 ret, geniş zlib ve XZ paketleri, RAM temizliği | 21 |
+| [hardware-test](../tests/hardware.py) | 4000 bayt VGA, 2×32 satır, PS/2, taşma ve El Torito açılışı, ATA sınırları | 16 |
+| [appimage-test](../tests/test_package.py) | 0/42/7/132, 27+12 ret, geniş zlib ve XZ paketleri, RAM temizliği | 24 |
+| [disk-tools-test](../tests/disk_tools.py) | Çevrimdışı aktarım ve durum, var olan hedef, CRC, doğrulama ve üç kesinti | 13 |
+| [quota-test](../tests/quotas.py) | Kabul, mmap, brk, fork, execve, süre, yetim ve yeniden kullanım | 15 |
 
 Klavye deneyinde GDB her stdin okuması için bir işaret bırakır.
 Bu anda sanal işlemci hâlâ durmuş olabilir. Sınayıcı tuş göndermeden
@@ -813,8 +864,8 @@ Bu anda sanal işlemci hâlâ durmuş olabilir. Sınayıcı tuş göndermeden
 olmasını da bekler. Böylece gecikmiş bir devam komutu ilk tuşun
 kaybolmasına yol açmaz. Beklenen COM1 ve VGA metinleri aynen aranır.
 
-İlk yedi hedefteki 252 deneye 174 deney eklenir. Toplam 426 bozmanın
-359’unda geri dönüş de sınanır. [Ayrı derleme](../tests/variants.py)
+İlk yedi hedefteki 269 deneye 230 deney eklenir. Toplam 499 bozmanın
+432’sinde geri dönüş de sınanır. [Ayrı derleme](../tests/variants.py)
 değiştirilen kopyada hedeflenen hata ile 1, geri alınca 0 ister. Disk komut
 uzunluğu, nIEN, i8042 zaman aşımı ve CR3 için bağlanmış makine kodu da
 okunur. AppImage denemelerinde geçici kullanıcı programı derlenir.
@@ -841,7 +892,7 @@ TID değişince çocuk hatası görülür. Linux'ta çıktı sırasına sınır 
 her iş yükü için adalet kanıtı sağlamaz. İki exec-test ile tam hello-libc
 imajı yan yana sığmadığında ikinci modül 44 ile reddedildi. Yalnız
 exec-test çağırıcısı `-s` ile bağlandı. Güncel fs profilinde modüllerin
-fiziksel sonu 8 MiB, her programın boyu en çok 1 MiB olabilir.
+fiziksel sonu 40 MiB, her programın boyu en çok 16 MiB olabilir.
 
 AD01 sahibi/grubu ve oktal izin değerleri ayrı imajlarda değiştirildi.
 1000/1000 için 0400, 1001/1000 için 0040, 1001/1001 için 0004 okundu.
@@ -908,6 +959,34 @@ geçersiz CRC ve eski başlık aranır. Diğer kopya sürüm 2 olarak kalır.
 Tekrar başlatılan konuk o sürümdeki boş dosyayı okuyup `old` yazar.
 Test, kalıbın okuma sırasında değişmediğini de doğrular.
 
+`make disk-test` ayrıca [AD03 üreticisi](../tests/ad03.py) ile geçici
+imajlar kurar. `make` sonrasında `python3 -B tests/ad03.py` boş 8 MiB’lık
+`build/ad03.img` oluşturur. Var olan dosyanın üstüne yazmaz. Gerçek disk
+bağlanmaz. [Konuk programı](../tests/progs/disk-large.c) ve
+[bağımsız okuma](../tests/large.py) şu sonuçları arar.
+
+- 8 MiB imajda 32 nesne, 16, 64 ve 256 KiB dosyalar ile 1 MiB + 17
+  baytlık dosya. `lseek` ardından 65.533 konumunda yedi bayt değişir.
+  Yeniden açılışta tüm baytlar, dosya boyları ve sektör sayıları
+  karşılaştırılır. Diskteki 856.664 baytlık `hello-libc`, `execve` ile
+  çalışıp `Merhaba` yazar.
+- 6.145 sektörlük imajda kip kaydından sonra kalan 1.555.456 bayt
+  kullanılır. `O_APPEND`, `ENOSPC`, tekrar okuma, `O_TRUNC`, `ftruncate`,
+  sıfırla genişletme, yerin yeniden kullanımı ve `unlink` sınanır.
+- QEMU tek bir 1 MiB yazmanın 524.288. baytından sonra, sıradaki ATA
+  çağrısında durdurulup sonlandırılır. Eski yarı değişmemeli, öteki
+  yarıda yalnız ilk 512 KiB yazılmış olmalıdır. Yeniden açılış eski
+  verinin tümünü, başarılı tekrar yeni verinin tümünü doğrular.
+  Ayrıca başlık ve veri bozulması ayrı sınanır. İki geçersiz sürüm
+  `EIO` verir.
+- 17 AD03 bozması geometri, sürüm ve taşması, iki CRC, çakışma, son
+  sektör, bağlantı boyu, büyüme, kesme, bağlantı için kalan alan,
+  konum taşması, dolgu, ELF boyu ve CRC’si ile ATA adres bitlerini ve
+  kapasite uyumunu değiştirir. Son iki deney yalnız kullanılan bölümleri
+  yer kaplayan 16 GiB + 1 KiB ve 128 GiB sanal imajlar kullanır.
+  Donanım hedefindeki beş ek deney aktarım başlangıcını, sektör boyunu,
+  alt ve üst sınırları ve LBA desteğini makine kodunda sınar.
+
 AppImage kümesi ELF, tür, imza, kesik veri, metadata, sıkıştırma, üst
 dizin, mutlak yol, bağlantı hedefi, sabit bağlantı, kotalar, derinlik,
 eksik veya bozuk AppRun, izin ve codec durumlarını içerir. Bozuk girdide
@@ -930,8 +1009,10 @@ Python standart kitaplığı fragment'i açar. Linux'ta içerideki
 ELF'in doğrudan çalışması ve aynı paket başlatıcısının sonucu Avis ile
 karşılaştırılır. Üçüncü taraf uygulama uyumluluğu ölçülmez.
 
-[Modül ve RAM](../tests/tmp_limits.py) sınamaları 2 MiB + 1 bayt ve
-61.441 baytı reddeder. Ayrı paketler 32 kayıt, 64 KiB dosya ve 1536 KiB
+[Modül ve RAM](../tests/tmp_limits.py) hem girişte hem tek dosyada
+2 MiB sınırını ve bir bayt fazlasının reddini sınar. 4 MiB doluyken
+yazma, büyütme ve bağlantı için ENOSPC ve eski verinin korunduğu aranır.
+Ayrı paketler 32 kayıt, 2 MiB + 4096 bayt dosya ve 4 MiB
 üzerinde toplam açılmış veriyle sınırları tek tek aşar. 32 kayıtlı örnek
 toplam kota içinde kalır. Üstveri uzunluğu 8193, hatalı blok ve fragment
 başvurusu, geçersiz DEFLATE türü, Adler-32 ve XZ CRC-32 bozmaları da
@@ -942,9 +1023,41 @@ geçici sayfa tablolarını denetler.
 [Bellekte içerik deneyi](../tests/extracted.py) her iki büyük paketi
 ikişer kez izler. Çocuk execve çağrısında 30 dosyanın 1.536.376 baytını
 özgün verilerle karşılaştırır. Dosya adları, izinler ve kullanılmayan
-alanlar da sınanır. Ebeveyn exit_group çağrısında 1.986.560 baytlık
+alanlar da sınanır. Ebeveyn exit_group çağrısında 4.214.784 baytlık
 geçici birimin tamamı mkdirat öncesi ile aynı olmalıdır. Bu gözlem
 çekirdeğin son silme adımından önce yapılır.
+
+[Üçüncü geçerli büyük örnekte](../tests/test_package.py) 856.664 baytlık
+statik libc AppRun, `42` argümanıyla iki defa `Merhaba` yazar ve 42 döner.
+
+### Disk araçları ve süreç kotaları
+
+[AD03 testi](../tests/large.py) gerçek 15 MiB salt okunur veriyi taşıyan
+[programı](../tests/progs/large-elf.c) 16 MiB dosya boyutuna tamamlar.
+Diskten yürütülürken her 4 KiB'da bir ve son baytta veri kontrol edilir.
+Bir bayt fazlasında ENOEXEC beklenir. CRC ve önceki 1 MiB eşiği ayrıca
+sınanır. [Disk aracı](DISK_TOOLS.md) için `make disk-tools-test`, AD01
+ve AD02'den aktarılan içeriği QEMU'da açar. Geçici dosya oluşturulurken,
+bağlantı kurulmadan önce ve kurulduktan sonra süreç öldürülür. Kaynak ve
+önceden var olan hedef değişemez. Yeni ad altında yalnız tam imaj kabul edilir.
+
+`make quota-test` [konuk programını](../tests/progs/quota.c) 600 özel
+sayfa ve 80 kesmeyle başlatır. Başka bir açılışta `hello-static` için
+23 sayfa reddedilir, 24 yeterlidir. Geçersiz üst sınır, sıfır, eksi ve
+uzun sayı biçimleri reddedilir. Seyrek mmap, PROT_NONE ve MAP_FIXED,
+heap büyütme ve küçültme, başarısız execve ve tavanı artırma sınanır.
+Bir çocuk 8 kesmede dururken kardeşi 42 ile çıkar. Ebeveyn her ikisini
+bekler ve boşalan PID ile başarılı execve yapar. Kök süreyi aşınca yetim
+çocuk `peer` yazar. Bağımsız SPIN deneyi GDB'de tam 7 kesme sayar.
+Her başarılı açılışta QMP üzerinden canlı çerçeve ve açık geçici eşleme
+kalmadığı denetlenir. Ayrı bir süreç deneyi silinmeyen çalışma alanını
+son toplu sıfırlama öncesinde `0xe609` ile yakalar.
+
+Ek ölçümlerde tam 4096 yük sayfalı örnek için 4124 çerçeve kotası
+reddedildi ve 4125 yeterli oldu. 32 MiB makinede fiziksel bellek azlığında
+`ELF REJECT 35` gözlendi. Tümünde sonraki küçük program çalıştı.
+1, 2, 9, 50, 99 ve 100 kesme sınırlarında ardışık iki SPIN programının
+her biri tam kendi sınırında durdu. Bu ek ölçümler 499 deneye dahil değildir.
 
 ### Önceki sürümün ayrı gözlem deneyleri
 

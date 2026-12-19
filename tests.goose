@@ -107,8 +107,48 @@ fn test_limits() {
     print("Avis: address, size and counter boundaries OK");
 }
 
+var firmware: u8[0x200000-LOW_START];
+fn field(at: i64, value: u64) {
+    for i in 8 { firmware[at-LOW_START+i] = ((value >> (8*i)) & 255) as u8; }
+}
+
+fn test_layout() {
+    field(0x600,72);
+    field(0x614,1);
+    field(0x618,0x800);
+    field(0x62c,48);
+    field(0x630,0x700);
+    field(0x700,20);
+    field(0x704,0x100000);
+    field(0x70c,0x700000);
+    field(0x714,1);
+    field(0x718,20);
+    field(0x71c,0x7ffffe);
+    field(0x724,1);
+    field(0x72c,2);
+    field(0x800,0x7fe000007fd000);
+    assert(plan_pages(firmware,0x600,0x190000,40));
+    assert(meta_base == 0x7fb000 && meta_end == 0x7fd000 && frame_count == 2048);
+    var states: u8[2048] = [0;2048];
+    assert(map_pages(firmware,0x600,0x190000,states));
+    assert(states[2042] == FREE_PAGE && states[2043] == 0 && states[2044] == 0 && states[2045] == 0 && states[2047] == 0);
+    // Reserved entries must not wrap even if usable RAM is otherwise valid.
+    field(0x724,~0);
+    assert(!plan_pages(firmware,0x600,0x190000,40));
+    field(0x724,1);
+    field(0x70c,0x101000);
+    assert(!plan_pages(firmware,0x600,0x190000,40));
+    field(0x70c,0x100000000);
+    assert(!plan_pages(firmware,0x600,0x190000,32));
+    field(0x70c,0x10000000000);
+    assert(!plan_pages(firmware,0x600,0x190000,48));
+    field(0x70c,~0);
+    assert(!plan_pages(firmware,0x600,0x190000,40));
+}
+
 fn main() {
     test_limits();
+    test_layout();
     test_pages();
     test_arena();
     test_queue();

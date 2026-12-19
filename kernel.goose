@@ -85,12 +85,30 @@ export fn avis_finish(pool: const u8[:]) -> u32 {
     return BOOT_OK;
 }
 
+extern fn vm_width() -> i64;
+extern fn vm_metadata(first: i64, pages: i64);
+export fn avis_layout(low: const u8[:], info: u32, kernel_end: u64) -> i64 {
+    if !plan_pages(low,info,kernel_end as i64,vm_width()) { return 0; }
+    vm_metadata(meta_base,(frame_count+PAGE-1)/PAGE);
+    return frame_count;
+}
+
 export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]) -> u32 {
     if !map_pages(low, info, kernel_end as i64, states) {
         report("INVALID MAP\n");
         return 0xe301;
     }
     if !app_options(low, info) { return 0xe605; }
+    // Even a boot without avis-run may carry large, unconsumed modules.
+    if module_total == 0 && (word32(low,info) & 8) != 0 {
+        let mods = word32(low,info+24);
+        for i in word32(low,info+20) {
+            let start = word32(low,mods+16*i);
+            let stop = word32(low,mods+16*i+4);
+            if start < (kernel_end as i64) || stop <= start || stop > states.len*PAGE { return 0xe301; }
+            mark_pages(states,start as u64,stop as u64,false);
+        }
+    }
     // Filesystem profiles can carry a runtime and libraries above 4 MiB.
     // map_pages already checked each frame against firmware RAM ranges.
     if fs_boot {
@@ -98,7 +116,7 @@ export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]
         for i in module_total {
             let base = word32(low,module_list+i*16);
             let end = word32(low,module_list+i*16+4);
-            if !module_ram[i] || base < prev || end > 0x800000 { return 0xe605; }
+            if !module_ram[i] || base < prev || end > 0x2800000 { return 0xe605; }
             mark_pages(states,base as u64,end as u64,false);
             prev = ((end+PAGE-1)/PAGE)*PAGE;
         }
@@ -109,7 +127,7 @@ export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]
         return 0xe302;
     }
     report("PAGES ");
-    var divisor = 100000;
+    var divisor = 100000000;
     while divisor > count { divisor /= 10; }
     while divisor > 0 {
         serial_write(('0' + (count / divisor) % 10) as u8);

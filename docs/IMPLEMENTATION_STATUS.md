@@ -1,11 +1,14 @@
 # Uygulama durumu
 
-## 17 Aralık 2026 · Genişletilen sınırlar
+## 18 Aralık 2026 · Büyük programlar, disk araçları ve süreç kotaları
 
 Aşağıdaki sonuçlar yerel x86-64 QEMU örneklerine aittir.
-[make test](../Makefile) kapsamındaki 426 bozma deneyinin 359’unda
+[make test](../Makefile) kapsamındaki 499 bozma deneyinin 432’sinde
 bozuk örneğin reddi ve geri alma sonrası başarı (`1 -> 0`) denetlenir.
-R1’den sonra eklenen 35 deneyin tümü bu gruptadır. R2’de 31 deney
+Önceki 460 deney korunur. Ek 39 deneyin 5’i yükleme izinlerini, 3’ü AD03
+yüklemeyi ve sürüm seçimini, 3’ü geçici alanı, 13’ü disk araçlarını ve 15’i
+süreç sınırlarını denetler. Dinamik RAM ve AD03 aşamasında 12 bellek,
+17 AD03 ve 5 ATA deneyi eklenmişti. R2’de 31 deney
 eklendi. R3’te iki geçersiz AD02 kopyasında ilk açmanın `EIO=5`
 yerine `ENOENT=2` vermesi sınandı. R4’te sistem çağrısında ertelenen
 sıra değişimi ve dönüşte ayrı ayrı `RAX` ve `RSP` bozmaları eklendi.
@@ -14,18 +17,55 @@ tekrarlamaz. Bağımsız doğrulama bekleniyor.
 
 | Paket ve hedef | Deney | Bozma | Kalan sınır |
 | --- | --- | ---: | --- |
-| 0 · İlk yedi hedef | 63 bozuk ELF, 39 + 31 + 182 bozma, FMASK 20 tekrar | 252 | Tek işlemcili test profili |
+| 0 · İlk yedi hedef | 67 bozuk ELF, 39 + 31 + 182 bozma ve [5 izin deneyi](../tests/size_limits.py), [12 bellek deneyi](../tests/ram.py), FMASK 20 tekrar | 269 | Tek işlemcili test profili |
 | 1 · `make read-test` | Aynı 13 senaryo hem özgün hem 1024 bayt yollarla. 32 tanıtıcı, 1025 bayt ve 33. tanıtıcı reddi, [AVFS sınırları](../tests/volumes.py) | 25 | 32 sayısına üç konsol tanıtıcısı dahil. Bileşen en çok 255 bayt |
-| 2 · `make mmap-test` | 16 MiB yazma, koruma, okuma ve iade. İki kez 1000 döngü, duruşta 0 canlı çerçeve | 16 | Özel eşleme ve sabit başlangıç adresi |
-| 3 · `make process-test` | Avis çıktısı iki kez birebir PID 2, 3, 4. Kök 23 ile çıktıktan sonra PID 2 çalışır, PID 3'ü bekler ve 0 ile çıkar | 24 | 16 yuva, tek CPU, aileye ortak süre bütçesi |
-| 4 · `make disk-test` | AD01 korunur. [AD02](../tests/wide.py) 32 nesne, 4096 bayt, diskten statik execve, iki geçersiz kopyada ilk açmada EIO, yarım imaj ve [2048 bayttan sonra durdurulan QEMU](../tests/powercut.py) ile geri dönüş | 35 | İki kopyalı sabit yerleşim. Gerçek güç kesintisi denenmedi |
+| 2 · `make mmap-test` | 128 MiB ve 8 GiB RAM ile 16 MiB yazma, koruma, okuma ve iade. İki kez 1000 döngü, duruşta 0 canlı çerçeve | 16 | Özel eşleme ve sabit başlangıç adresi |
+| 3 · `make process-test` | Avis çıktısı iki kez birebir PID 2, 3, 4. Kök 23 ile çıktıktan sonra PID 2 çalışır, PID 3'ü bekler ve 0 ile çıkar | 24 | 16 yuva, tek CPU, aileye ortak üst sınır |
+| 4 · `make disk-test` | AD01 korunur. [AD02](../tests/wide.py) 32 nesne, 4096 bayt, diskten statik execve, iki geçersiz kopyada ilk açmada EIO, yarım imaj ve [2048 bayttan sonra durdurulan QEMU](../tests/powercut.py) ile geri dönüş ve [AD03](../tests/large.py) ile 1 MiB + 17 bayt, dolu disk, 856.664 baytlık ve 16 MiB ELF ile 512 KiB yazdıktan sonra kesinti | 55 | 32 nesne ve disk başına iki sürüm. Gerçek güç kesintisi denenmedi |
 | 5 · `make net-test` | 100 soket, 50 yerel bağlantı, UDP, 2×1 MiB HTTP, ayrı deneyde aynı anda iki istek ve ters yanıt sırası | 25 | Tek virtio kartı, yalnız yerel test sunucusu. Üçüncü bağlantı EBUSY |
 | 6 · `make dynamic-probe` | İki PIE, libc ve libm, 0/42, iki açılışta farklı tabanlarla eşit çıktı. Normal fs kipinde dinamik fork ve execve | 17 | Yalnız ana PIE ve yorumlayıcı adresleri değişir. Kriptografik güvence yok |
-| 7 · `make iso`, `make hardware-test` | QEMU BIOS, seri AVIS, VGA, PS/2 ve El Torito CD. Ek q35 denemesi geçti | 11 | Gerçek donanım ve USB denenmedi |
-| 8 · `make appimage-test` | 27 + 12 bozuk paket. Kendi 1 MiB üzeri zlib ve XZ paketlerimiz, 31 kayıt, üstveri zinciri, fragment, AppRun, silme | 21 | Girdi 2 MiB, dosya 60 KiB, açılmış veri 1536 KiB. Tek XZ bloğu, sınırlı DEFLATE, FUSE yok |
+| 7 · `make iso`, `make hardware-test` | QEMU BIOS, seri AVIS, VGA, PS/2 ve El Torito CD. Ek q35 denemesi geçti. ATA kapasitesi ve aktarım sınırları | 16 | Gerçek donanım ve USB denenmedi |
+| 8 · `make appimage-test` | 27 + 12 bozuk paket. Kendi 1 MiB üzeri zlib ve XZ paketlerimiz, 31 kayıt, üstveri zinciri, fragment, 856.664 baytlık AppRun, silme | 24 | Girdi 2 MiB, dosya 2 MiB, açılmış veri 4 MiB. Tek XZ bloğu, sınırlı DEFLATE, FUSE yok |
+| 9 · `make disk-tools-test` | [AD01/AD02 aktarımı, durum ve 3 kesinti](../tests/disk_tools.py) | 13 | Çevrimdışı, kaynak korunur, ayrı hedef gerekir |
+| 10 · `make quota-test` | [Özel sayfa ve işlemci süresi](../tests/quotas.py), ebeveyn, çocuk ve kardeş yalıtımı, kaynak iadesi | 15 | 1–8302 sayfa ve 1–100 kesme, ayrıca aile başına 100 kesme |
 
 [Deneyler ve Linux izleri](TESTING.md) · [Uyumluluk](COMPATIBILITY.md) ·
 [Mimari](ARCHITECTURE.md) · [Güvenlik](SECURITY.md) · [Donanım](HARDWARE.md)
+
+### RAM hesabı ve dosya alanı
+
+[Multiboot karşılaştırması](../tests/boot.py) modülsüz ölçümlerde ayrılmış
+sayfaları ve donanım boşluklarını düşer. Son sütun boş toplamına dahil değildir.
+
+| QEMU RAM | Serbest 4 KiB çerçeve | Durum dizisi ve tabloları, sayfa |
+| --- | ---: | ---: |
+| 128 MiB | 32.215 | 9 |
+| 512 MiB | 130.495 | 33 |
+| 1 GiB | 261.535 | 65 |
+| 4 GiB | 1.047.711 | 321 |
+| 8 GiB | 2.096.030 | 578 |
+| 16 GiB, ek deney | 4.192.669 | 1.091 |
+
+128 MiB ve 2 MiB modülle 31.811 çerçeve kaldı. 8 GiB’da yaklaşık
+7,996 GiB serbest. 4 GiB ve üstü deneylerde `0x100000000` adresinden
+başlayan çerçeveler gerçekten kullanılıp temizlendi. Fiziksel adres aralığı
+CPUID genişliği ve 1 TiB ile sınırlı. Çerçeve durum dizisi ile tabloları
+için bitişik kullanılabilir RAM gerekir. [Yerleşim hesabı](ARCHITECTURE.md)
+
+`avis-kernel` 110.896 bayt. SHA-256
+`1f0c0c5bc93ffa6173144353fd80121403e82de8245f051c225507a97911a9a7`.
+`.multiboot` 32, `.text` 93.582, `.rodata` 3.633, `.data` 62 ve
+`.bss` 496.912 bayt. Yüklenen alan sayfaya yuvarlanınca 147 sayfa
+(588 KiB). Son adres hariç `0x192510`. İlk 2 MiB ayrılmış kalır.
+
+AD03 diskin her yarısında 33 üstveri sektörü ayırır. Kalan 512 baytlık
+sektörleri 32 nesne paylaşır. LBA28 için aygıt en çok `0x0fffffff` sektör
+olabilir. Her yazma dolu veriyi diğer yarıya yeniden kopyalar. Fiziksel
+güç kesintisi denenmedi. Statik ELF için 16 MiB dosya ve 4096 yük sayfası
+sınırı kullanılır. Başarılı yükleme için yeterli fiziksel bellek ve yer
+gerekir. AD01 ve AD02 kendiliğinden değişmez. [Disk komutları](DISK_TOOLS.md)
+ve [süreç ayarları](ARCHITECTURE.md#süreç-kotaları) ayrı belgelenmiştir.
+AppImage deneyi kendi Type 2 örneklerimizle sınırlıdır.
 
 ### R2 doğrulama kaydı (AD02 hata kodu deneyi eklenmeden önce)
 

@@ -80,11 +80,16 @@ bellek ve hata yalıtımıyla sınırlıdır. Yeni [süreç profili](../tests/pr
   izinler denetlenir. [AVFS](../tests/fileio.py), [VMA](../tests/vm.py),
   [AD01](../tests/disk.py) ve [yerel soketler](../tests/network.py)
   ayrı profillerdir. Çağrı sırasında başka bir süreç çalışmaz.
-- 23. İki sıralı çalıştırma, dosya başına 1 MiB, 256 yük
-  sayfası, 16 yığın ve en çok 64 heap sayfası, toplam 342 çerçeve ve 100 zamanlayıcı
+- 23. İki sıralı çalıştırma, statik ELF başına 16 MiB, 4096 yük
+  sayfası, 16 yığın ve en çok 64 heap sayfası, toplam 4190 çerçeve ve 100 zamanlayıcı
   kesmesi temel sınırdır. [Ek özel eşleme](../src/vma.goose) statik ve PIE süreçlerinde en çok
   4096 sayfadır. Dinamik AVFS en çok 4 MiB olabilir. Süre sınırı bir çağrıyı yarıda kesmez.
-  Süreçler 32 tanıtıcı ve toplam 8 yerel soket kullanabilir. Genel kota yok.
+  Süreçler 32 tanıtıcı ve toplam 8 yerel soket kullanabilir.
+  [Süreç kotaları](ARCHITECTURE.md#süreç-kotaları) özel sayfaları ve PIT
+  süresini sınırlar. Sınırlar yalnız düşürülebilir. Boşluklar, yeniden eşleme
+  ve başarısız yüklemeler [ayrıca sınanır](../tests/quotas.py).
+  Çalışan görüntü ile yeni görüntünün geçici toplamı, aileye ortak
+  çalışma alanı ve disk tamponları bu sayfa kotasına dahil değildir.
 - 24. Yerleşik görevlerin yanı sıra [uygulama çerçeveleri](../src/application.goose)
   ve dönüş yığınları temizlenir. AVFS tanıtıcıları çıkışta silinir. [Aile temizliği](../tests/processes.py) kaydedilmiş bağlamları da siler.
 - 28. Okunabilir ve çakışmayan x86-64 `ET_EXEC` ile sınırlı `ET_DYN` bölümleri.
@@ -129,13 +134,31 @@ bellek ve hata yalıtımıyla sınırlıdır. Yeni [süreç profili](../tests/pr
   [İki açılış](../tests/dynamic.py) adres değişimini ve eşit çıktıyı ölçer.
   Yığın, sabit ELF ve mmap bölgesinin başlangıcı değişmez. TSC özellikle
   sanal saatte tekrarlanabilir. Entropi güvencesi ve kriptografik üreteç yoktur.
+- **Fiziksel RAM.** [Ön doğrulama](../src/pages.goose) taşan kayıtları,
+  tanımsız fiziksel adres bitlerini ve 1 TiB üstüne taşan kullanılabilir
+  alanları reddeder. İlk 2 MiB, modüller, ayrılmış alanlar, çerçeve
+  dizisi ve tabloları korunur. Durum dizisi çekirdeğe özel RW/NX
+  eşlenir. [Sınamalar](../tests/ram.py) PCI boşluğunu ve 4 GiB üstünü
+  de kapsar. Multiboot haritasını üreten yükleyiciye güvenilir.
+- **AD03.** [Kurtarma deneyleri](../tests/large.py) üstveri ve
+  dosya CRC’lerini, kapasite ve sürüm taşmasını, sektör çakışmasını ve
+  yer kalmadığında eski verinin korunduğunu sınar. Yalnız tek çağrının
+  yayını korunur. Başlık en son yazılır. Bu güvence sıralı FLUSH’a
+  bağlıdır. CRC kötü niyetli değişikliği doğrulayamaz. Diskin önceki
+  yarısı silinmiş veri içerebilir. Fiziksel elektrik kesintisi denenmedi.
+  Diskten ELF yüklerken içerik tekrar denetlenir ve geçici sayfalar silinir.
 - **AD02.** [İmaj deneyi](../tests/wide.py) sürüm, CRC-32 ve blok
   listesini denetler. CRC kasıtlı değişikliklere karşı kimlik doğrulamaz.
   Kalıcılık aygıtın FLUSH sıralamasına bağlıdır. İki kopya birden geçersizse
   okuma EIO döner. [QEMU kesintisi](../tests/powercut.py) tek bir yazma
   noktasını sınar. Fiziksel güç kaybı ölçülmedi.
+- **Çevrimdışı dönüşüm.** [Araç](../tools/avis_disk.py) kaynağı salt okunur
+  açar. Hedefi oluşturmadan önce iki sürümü de yeniden okur. Var olan hedef
+  korunur. [Üç kesinti](../tests/disk_tools.py) dosya adı yayımlanırken
+  eksik içeriğe erişilemediğini sınar. AD01 için yalnız yapı denetlenebilir.
+  Güvenilir bir hedef dizini ve eşzamanlı yazılmayan imaj gerekir.
 - **Paket.** Dış ELF veri kabul edilir. İçerik 2 MiB girdi, 31 kayıt,
-  60 KiB dosya ve 1536 KiB toplam açılmış veri sınırlarıyla işlenir.
+  2 MiB dosya ve 4 MiB toplam açılmış veri sınırlarıyla işlenir.
   [Ad ve blok denetimleri](../tests/appimage/large.h), Adler-32 ve
   [XZ CRC-32](../tests/appimage/xz.h) imza doğrulaması sağlamaz.
   Çocuk aynı kullanıcı kimliğiyle çalışır. Yalnız kendi paketlerimiz sınandı.
