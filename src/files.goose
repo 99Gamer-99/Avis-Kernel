@@ -7,11 +7,13 @@ var dyn_boot: bool;
 var pie: bool;
 let PATH_CAP = 1025;
 let FD_CAP = 32;
+var fd_ceiling: i64;
 extern fn fs_window(enable: i64);
 var fs_start: i64;
 var fs_size: i64;
 var fs_count: i64;
 var fs_boot: bool;
+var media_only: bool;
 var fs_arg: u8[PATH_CAP+1];
 var pathbuf: u8[PAGE];
 struct Node {
@@ -22,13 +24,38 @@ struct Node {
     offset: i64 = 0,
     size: i64 = 0
 }
+// Rights belong to an individual descriptor. Only the cursor is shared.
+let FD_READ = 1;
+let FD_WRITE = 2;
+let FD_RESIZE = 4;
+let FD_STAT = 8;
+let FD_SEEK = 16;
+let FD_SYNC = 32;
+let FD_LOOKUP = 64;
+let FD_MAP = 128;
 struct Handle {
     node: i64 = 0,
     pos: i64 = 0,
-    cloexec: bool = false
+    cloexec: bool = false,
+    rights: u8 = 0
 }
 var nodes: Node[33];
 var handles: Handle[FD_CAP];
+
+fn permits(fd: i64, need: i64) -> bool {
+    return (handles[fd].rights & need) == need;
+}
+
+// Avis fd_limit(fd, keep). A new open must pass normal pathname and
+// inode checks. Reducing this descriptor cannot affect another task.
+fn fd_limit(fd: u64, keep: u64) -> i64 {
+    if fd < 3 || fd >= FD_CAP || handles[fd as i64].node == 0 { return -9; }
+    if keep > 255 { return -22; }
+    let i = fd as i64;
+    if !permits(i,keep as i64) { return -1; }
+    handles[i].rights = keep as u8;
+    return 0;
+}
 
 fn lookup(storage_ro: const u8[:], parent: i64, part: const u8[:], count: i64) -> i64 {
     for i in count {
@@ -95,13 +122,29 @@ fn read_path(buf: const u8[:], address: u64) -> i64 {
 }
 
 fn resolve_path(storage_ro: const u8[:], dir: u64, length: i64) -> i64 {
+    return walk_path(storage_ro,dir,length,0);
+}
+
+let NO_SYMLINKS = 4;
+let BENEATH = 8;
+let IN_ROOT = 16;
+let NOFOLLOW = 0x20000;
+
+// Pin the initial directory by node index for the whole walk. No process
+// switch can occur between pathname validation and use of the selected node.
+fn walk_path(storage_ro: const u8[:], dir: u64, length: i64, policy: u64) -> i64 {
+    let beneath = (policy & BENEATH) != 0;
+    let rooted = (policy & IN_ROOT) != 0;
+    if beneath && pathbuf[0] == '/' { return -18; }
     var current = 0;
-    if pathbuf[0] != '/' && dir != 0xffffff9c && dir != ~99 {
+    if (pathbuf[0] != '/' || rooted) && dir != 0xffffff9c && dir != ~99 {
         if dir < 3 { return -20; }
         if dir >= FD_CAP || handles[dir as i64].node == 0 { return -9; }
         current = handles[dir as i64].node-1;
-        if current >= (if disk_boot { disk_count() } else { fs_count }) { return -20; }
+        if current >= (if disk_boot { disk_count() } else { fs_count }) || nodes[current].kind != 2 { return -20; }
+        if !permits(dir as i64,FD_LOOKUP) { return -13; }
     }
+    let anchor = current;
     var links = 0;
     var pos = 0;
     var end = length;
@@ -114,6 +157,10 @@ fn resolve_path(storage_ro: const u8[:], dir: u64, length: i64) -> i64 {
         if pathbuf[begin] == '.' {
             if pos == begin+1 { continue; }
             if pos == begin+2 && pathbuf[begin+1] == '.' {
+                if current == anchor {
+                    if beneath { return -18; }
+                    if rooted { continue; }
+                }
                 current = nodes[current].parent;
                 continue;
             }
@@ -123,6 +170,8 @@ fn resolve_path(storage_ro: const u8[:], dir: u64, length: i64) -> i64 {
         if id < 0 { return id; }
         let n = nodes[id];
         if n.kind != 3 { current = id; continue; }
+        if pos == end && (policy & 192) == 192 { return -17; }
+        if (policy & NO_SYMLINKS) != 0 || (pos == end && (policy & NOFOLLOW) != 0) { return -40; }
         links += 1;
         if links > 40 { return -40; }
         let rest = end-pos;
@@ -133,23 +182,27 @@ fn resolve_path(storage_ro: const u8[:], dir: u64, length: i64) -> i64 {
             pathbuf[n.size+k] = pathbuf[pos+k];
         }
         for j in n.size { pathbuf[j] = storage_ro[n.offset+j]; }
-        if pathbuf[0] == '/' { current = 0; }
+        if pathbuf[0] == '/' {
+            if beneath { return -18; }
+            current = if rooted { anchor } else { 0 };
+        }
         pos = 0;
         end = n.size+rest;
     }
     return current;
 }
 
-fn ro_open(buf: const u8[:], dir: u64, path: u64, flags: u64) -> i64 {
+fn ro_open(buf: const u8[:], dir: u64, path: u64, flags: u64, policy: u64) -> i64 {
     if (flags & ~0x90000) != 0 { return -22; }
     let n = read_path(buf,path);
     if n < 0 { return n; }
-    let id = resolve_path(buf[fs_start..fs_start+fs_size],dir,n);
+    let id = walk_path(buf[fs_start..fs_start+fs_size],dir,n,policy);
     if id < 0 { return id; }
     if (flags & 0x10000) != 0 && nodes[id].kind != 2 { return -20; }
     for i in FD_CAP {
-        if i >= 3 && handles[i].node == 0 && handles[i].pos == 0 {
-            handles[i] = Handle { id+1, 0, (flags & 0x80000) != 0 };
+        if i >= 3 && i < fd_ceiling && handles[i].node == 0 && handles[i].pos == 0 {
+            let rights = if nodes[id].kind == 2 { FD_LOOKUP | FD_STAT } else { FD_READ | FD_SEEK | FD_STAT | FD_MAP };
+            handles[i] = Handle { id+1, 0, (flags & 0x80000) != 0, rights as u8 };
             return i;
         }
     }
@@ -164,10 +217,12 @@ fn ro_io(buf: u8[:], number: u64, fd: u64, b: u64, c: u64) -> i64 {
     if number == 3 { handles[i] = Handle { .. }; return 0; }
     let n = nodes[h.node-1];
     if number == 5 {
+        if !permits(i,FD_STAT) { return -13; }
         return ro_stat(buf,h.node-1,b);
     }
     if n.kind == 2 { return -21; }
     if number == 8 {
+        if !permits(i,FD_SEEK) { return -13; }
         if c > 2 { return -22; }
         let base = if c == 0 { 0 } else { if c == 1 { h.pos } else { n.size } };
         let delta = b as i64;
@@ -175,6 +230,7 @@ fn ro_io(buf: u8[:], number: u64, fd: u64, b: u64, c: u64) -> i64 {
         handles[i].pos = base+delta;
         return base+delta;
     }
+    if number != 0 || !permits(i,FD_READ) { return -13; }
     if c > 0x7fffffffffffffff { return -22; }
     if c == 0 || h.pos >= n.size { return 0; }
     let left = n.size-h.pos;

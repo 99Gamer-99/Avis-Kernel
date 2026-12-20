@@ -20,7 +20,13 @@ int main(int argc,char **argv) {
         if(close(d)) return 12;
     }
     int fd=openat(AT_FDCWD,"last",argc==2?O_CREAT|O_RDWR:O_RDONLY,0600);
-    if(fd<0) return 2;
+    if(fd<0) {
+        int err=errno;
+        char message[48];
+        int n=snprintf(message,sizeof message,"openat(last) errno=%d\n",err);
+        if(n<=0 || n>=(int)sizeof message || write(2,message,n)!=n) return 11;
+        return 2;
+    }
     unsigned char a[4096],b[4096];
     for(unsigned i=0;i<sizeof a;i++) a[i]=i*17+(i>>8);
     if(argc==2) {

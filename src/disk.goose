@@ -141,12 +141,20 @@ fn disk_mount(data: u8[:]) -> bool {
     }
     let capacity = ata_identify(data[0]);
     if capacity < 8 { return false; }
+    // Bound both scans, even for two bad copies. Keep the eight-sector
+    // legacy parser separate from the two-bank formats on untrusted media.
+    if media_only && ((capacity != 8 && capacity < 2*BANK) ||
+       capacity > 2*(DIRECTORY+MAX_FILE/BLOCK)) { return false; }
     packed = capacity > 2*BANK;
     bank_size = capacity/2;
     extended = false;
     if !packed && ata_io(data[0],0,0,8) != 0 { return false; }
     // Never let a torn AD02 prefix hide an intact second bank.
-    if !packed && (elf32(data,0) == 0x31304441 || (data[4] == 1 && data[5] == 8)) && disk_valid(data) {
+    if media_only && capacity == 8 {
+        mounted = disk_valid(data);
+        return mounted;
+    }
+    if !media_only && !packed && (elf32(data,0) == 0x31304441 || (data[4] == 1 && data[5] == 8)) && disk_valid(data) {
         return true;
     }
     extended = true;
@@ -197,6 +205,9 @@ var ram_boot: bool;
 var tmp_arg: u8[128];
 var tmp_count: i64;
 var creation_mask: u64 = 18;
+// Credentials are assigned by the loader. No superuser or saved-ID override.
+var task_uid: i64 = 1000;
+var task_gid: i64 = 1000;
 
 // The temporary volume shares AD02 validation. Never read or flush an ATA
 // sector here. Keep only a root and /tmp, private to this application family.
@@ -213,8 +224,8 @@ fn tmp_init(data: u8[:]) {
     data[BLOCK] = 2;
     data[BLOCK+2] = 3;
     short_store(data,BLOCK+6,448);
-    short_store(data,BLOCK+8,1000);
-    short_store(data,BLOCK+10,1000);
+    short_store(data,BLOCK+8,task_uid);
+    short_store(data,BLOCK+10,task_gid);
     data[BLOCK+12] = 1;
     data[BLOCK+13] = 1;
     let tmp = "tmp";
@@ -234,6 +245,7 @@ fn short_store(data: u8[:], at: i64, n: i64) {
 fn disk_valid(data: const u8[:]) -> bool {
     if data.len != (if ram_boot { TMP_PAGES*PAGE } else { BANK*BLOCK }) { return false; }
     if extended {
+        if media_only && (elf64(data,16) >> 33) != 0 { return false; }
         let magic = if packed { 0x33304441 } else { 0x32304441 };
         if elf32(data,0) != magic || data[4] != (if packed { 3 } else { 2 }) || data[5] != 33 ||
            data[6] != 0 || data[7] != 0 || !disk_bit(data,0) || data[20] > 1 ||
@@ -311,13 +323,53 @@ fn disk_commit(data: u8[:]) -> i64 {
 
 fn allowed(data: const u8[:], i: i64, need: i64) -> bool {
     let k = if i == 0 { 8 } else { i*BLOCK+6 };
-    let shift = if elf16(data,k+2) == 1000 { 6 } else { if elf16(data,k+4) == 1000 { 3 } else { 0 } };
+    let shift = if elf16(data,k+2) == task_uid { 6 } else { if elf16(data,k+4) == task_gid { 3 } else { 0 } };
     return ((elf16(data,k) >> shift) & need) == need;
+}
+
+// access/chmod and their directory-relative forms share the same path
+// traversal as open. Access checks are advisory. open still checks afresh.
+fn mode_call(op: u64) -> bool {
+    return op == 21 || op == 90 || op == 268 || op == 269;
+}
+
+fn path_mode(buf: const u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64) -> i64 {
+    let relative = op == 268 || op == 269;
+    let dir = if relative { a } else { 0xffffff9c };
+    let bits = if relative { c } else { b };
+    let query = op == 21 || op == 269;
+    if (query && bits > 7) || (!query && bits > 511) { return -22; }
+    let len = read_path(buf,if relative { b } else { a });
+    if len < 0 { return len; }
+    if ram_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
+       elf32(pathbuf,0) == 0x67616d69 && pathbuf[4] == 'e' {
+        if !query { return -30; }
+        return if bits == 0 || bits == 4 { 0 } else { -13 };
+    }
+    let id = resolve_path(data,dir,len);
+    if id < 0 { return id; }
+    if media_only {
+        if !query { return -30; }
+        if (bits & 2) != 0 || ((bits & 1) != 0 && nodes[id].kind != 2) { return -13; }
+    }
+    if !disk_boot {
+        if !query { return -30; }
+        let mask = if nodes[id].kind == 1 { 4 } else { 5 };
+        return if (bits & (mask as u64)) == bits { 0 } else { -13 };
+    }
+    if query { return if allowed(data,id,bits as i64) { 0 } else { -13 }; }
+    // The disk formats require a fixed root. Do not publish an invalid volume.
+    if id == 0 { return -1; }
+    let at = id*BLOCK+6;
+    if elf16(data,at+2) != task_uid { return -1; }
+    if elf16(data,at) == bits as i64 { return 0; }
+    short_store(data,at,bits as i64);
+    return disk_commit(data);
 }
 
 // Resolve the parent, leaving the final component untouched for unlink
 // and rename. All nodes are relative to the same volume, even after links.
-fn disk_name(buf: const u8[:], data: const u8[:], dir: u64, path: u64, name: u8[:]) -> i64 {
+fn disk_name(buf: const u8[:], data: const u8[:], dir: u64, path: u64, name: u8[:], policy: u64) -> i64 {
     let n = read_path(buf,path);
     if n < 0 { return n; }
     var at = n;
@@ -327,7 +379,7 @@ fn disk_name(buf: const u8[:], data: const u8[:], dir: u64, path: u64, name: u8[
     if pathbuf[at] == '.' && (n-at == 1 || (n-at == 2 && pathbuf[at+1] == '.')) { return -22; }
     name[0] = (n-at) as u8;
     for j in n-at { name[1+j] = pathbuf[at+j]; }
-    let parent = resolve_path(data,dir,at);
+    let parent = walk_path(data,dir,at,policy);
     if parent < 0 { return parent; }
     if nodes[parent].kind != 2 { return -20; }
     if !allowed(data,parent,3) { return -13; }
@@ -378,11 +430,11 @@ fn disk_resize(data: u8[:], id: i64, next: i64) {
     short_store(data,k+4,next);
 }
 
-fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64, policy: u64) -> i64 {
     var name: u8[49] = [0;49];
     let dir = if op == 266 { b } else { a };
     let path = if op == 266 { c } else { b };
-    let parent = disk_name(buf,data,dir,path,name);
+    let parent = disk_name(buf,data,dir,path,name,policy);
     if parent < 0 { return parent; }
     let part = name[1..1+(name[0] as i64)];
     var id = lookup(data,parent,part,disk_count());
@@ -404,7 +456,7 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64)
             for j in disk_count() { if nodes[j].parent == id { return -39; } }
             clear_node(data,id);
         } else {
-            let to = disk_name(buf,data,c,d,name);
+            let to = disk_name(buf,data,c,d,name,0);
             if to < 0 { return to; }
             let dest = lookup(data,to,name[1..1+(name[0] as i64)],disk_count());
             if dest == id { return 0; }
@@ -440,8 +492,8 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64)
     for j in part.len { data[k+16+j] = part[j]; }
     let mode = if op == 258 { c } else { d };
     short_store(data,k+6,if op == 266 { 511 } else { (mode & 511 & ~creation_mask) as i64 });
-    short_store(data,k+8,1000);
-    short_store(data,k+10,1000);
+    short_store(data,k+8,task_uid);
+    short_store(data,k+10,task_gid);
     data[k+12] = id as u8;
     data[k+13] = 1;
     if op == 266 {
@@ -460,24 +512,24 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64)
     return if op == 257 { id } else { 0 };
 }
 
-fn disk_open(buf: u8[:], data: u8[:], dir: u64, path: u64, flags: u64, mode: u64) -> i64 {
+fn disk_open(buf: u8[:], data: u8[:], dir: u64, path: u64, flags: u64, mode: u64, policy: u64) -> i64 {
     let access = flags & 3;
     if (flags & ~0x906c3) != 0 || access == 3 || (access == 0 && (flags & 512) != 0) { return -22; }
     var fd = 3;
-    while fd < FD_CAP && handles[fd].node != 0 { fd += 1; }
-    if fd == FD_CAP { return -24; }
+    while fd < fd_ceiling && (handles[fd].node != 0 || handles[fd].pos != 0) { fd += 1; }
+    if fd == fd_ceiling { return -24; }
     let len = read_path(buf,path);
     if len < 0 { return len; }
     if ram_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
        elf32(pathbuf,0) == 0x67616d69 && pathbuf[4] == 'e' {
         if (flags & ~0x80000) != 0 { return -30; }
-        handles[fd] = Handle { 34,0,(flags & 0x80000) != 0 };
+        handles[fd] = Handle { 34,0,(flags & 0x80000) != 0,FD_READ };
         return fd;
     }
-    var id = resolve_path(data,dir,len);
+    var id = walk_path(data,dir,len,policy | (flags & 192));
     if id == -2 && (flags & 64) != 0 {
         if (flags & 65536) != 0 { return -22; }
-        id = disk_change(buf,data,257,dir,path,flags,mode);
+        id = disk_change(buf,data,257,dir,path,flags,mode,policy);
     } else if id >= 0 {
         if (flags & 192) == 192 { return -17; }
         if (flags & 65536) != 0 && nodes[id].kind != 2 { return -20; }
@@ -489,21 +541,57 @@ fn disk_open(buf: u8[:], data: u8[:], dir: u64, path: u64, flags: u64, mode: u64
         }
     }
     if id < 0 { return id; }
-    handles[fd] = Handle { id+1,0,(flags & 0x80000) != 0 };
+    var rights = FD_STAT | FD_SYNC;
+    if nodes[id].kind == 2 { rights |= FD_LOOKUP; }
+    else {
+        rights |= FD_SEEK;
+        if access != 1 { rights |= FD_READ; }
+        if access != 0 { rights |= FD_WRITE | FD_RESIZE; }
+    }
+    handles[fd] = Handle { id+1,0,(flags & 0x80000) != 0,rights as u8 };
     disk_flags[fd] = (access | ((flags >> 8) & 4)) as u8;
     return fd;
+}
+
+// Linux x86-64 open_how v0. Read the entire structure once into kernel
+// memory, before resolving the name or creating or truncating anything.
+fn open_request(buf: u8[:], data: u8[:], op: u64, dir: u64, path: u64, c: u64, d: u64) -> i64 {
+    var flags = c;
+    var mode = d;
+    var policy = 0 as u64;
+    if op == 437 {
+        if d < 24 { return -22; }
+        if d > 24 { return -7; }
+        if !user_span(buf,c,24,false) { return -14; }
+        var how: u8[24] = [0; 24];
+        for i in 24 { how[i] = buf[copy_source(buf,(c as i64)+i)]; }
+        flags = elf64(how,0);
+        mode = elf64(how,8);
+        policy = elf64(how,16);
+        if (policy & ~28) != 0 || (policy & 24) == 24 { return -22; }
+        if mode > 511 || (mode != 0 && (flags & 64) == 0) { return -22; }
+    }
+    if media_only && (flags & 0x643) != 0 { return -30; }
+    policy |= flags & NOFOLLOW;
+    flags &= ~NOFOLLOW;
+    if disk_boot { return disk_open(buf,data,dir,path,flags,mode,policy); }
+    return ro_open(buf,dir,path,flags,policy);
 }
 
 fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
     if op == 3 { return ro_io(buf,op,a,b,c); }
     if !disk_mount(data) { return -5; }
-    if op == 257 { return disk_open(buf,data,a,b,c,d); }
-    if op >= 258 { return disk_change(buf,data,op,a,b,c,d); }
+    if mode_call(op) { return path_mode(buf,data,op,a,b,c); }
+    if op == 257 || op == 437 { return open_request(buf,data,op,a,b,c,d); }
+    // Explicit allowlist: read, fstat, seek, flush (no-op), readlinkat.
+    if media_only && op != 0 && op != 5 && op != 8 && op != 74 && op != 75 && op != 267 { return -30; }
+    if op >= 258 { return disk_change(buf,data,op,a,b,c,d,0); }
     if a < 3 || a >= FD_CAP || handles[a as i64].node == 0 { return -9; }
     let fd = a as i64;
     let id = handles[fd].node-1;
     if ram_boot && id == 33 {
         if op != 0 { return -30; }
+        if !permits(fd,FD_READ) { return -13; }
         let at = handles[fd].pos;
         if at >= fs_size { return 0; }
         let size = if c < (fs_size-at) as u64 { c as i64 } else { fs_size-at };
@@ -512,8 +600,12 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
         return size;
     }
     let n = nodes[id];
-    if op == 74 || op == 75 { return 0; } // Each write already flushes the ATA cache.
+    if op == 74 || op == 75 {
+        if !permits(fd,FD_SYNC) { return -13; }
+        return 0; // Each write already flushes the ATA cache.
+    }
     if op == 5 {
+        if !permits(fd,FD_STAT) { return -13; }
         let k = if id == 0 { 8 } else { id*BLOCK+6 };
         var fields: u8[144] = [0; 144];
         put64(fields,8,(id+1) as u64);
@@ -533,6 +625,7 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
     var pos = handles[fd].pos;
     if op == 0 {
         if (flags & 3) == 1 { return -9; }
+        if !permits(fd,FD_READ) { return -13; }
         if c == 0 { return 0; }
         if pos >= n.size { return 0; }
         let left = n.size-pos;
@@ -546,6 +639,7 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
     }
     if (flags & 3) == 0 { return -9; }
     if op == 77 {
+        if !permits(fd,FD_RESIZE) { return -13; }
         if (b as i64) < 0 { return -22; }
         if packed && b > space_left(id) as u64 { return -28; }
         if b > disk_room() as u64 { return -27; }
@@ -553,6 +647,7 @@ fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -
         disk_resize(data,id,b as i64);
         return disk_commit(data);
     }
+    if op != 1 || !permits(fd,FD_WRITE) { return -13; }
     if c == 0 { return 0; }
     if (flags & 4) != 0 { pos = n.size; }
     if packed {

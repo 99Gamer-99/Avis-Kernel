@@ -8,10 +8,15 @@ import subprocess as sp
 from tempfile import TemporaryDirectory
 import time
 
+import boot
 from apps import require
 
 
 def stop(qemu, directory, drive, program='build/disk-wide', batch=None):
+    # AD02 and AD03 both run QEMU and GDB from the repository root.
+    # A temporary directory may be absolute even for dir='build'.
+    if directory.is_absolute():
+        directory = directory.relative_to(Path.cwd())
     # Stop just before loading the 128-dword sector count. For the last
     # 128-sector batch in bank A, four left means half the file was written.
     dis = sp.check_output(['objdump', '-d', '--no-show-raw-insn',
@@ -24,7 +29,7 @@ def stop(qemu, directory, drive, program='build/disk-wide', batch=None):
         regs, values = ('$rdx','$rcx','$rsi'), (batch,128,1)
     condition = ' && '.join(f'{reg}=={value}' for reg,value in zip(regs,values))
     command = [
-        qemu, '-machine', 'pc-i440fx-11.1,accel=tcg', '-cpu', 'qemu64', '-smp', '1',
+        qemu, '-machine', 'pc-i440fx-11.1,accel=tcg', '-cpu', boot.CPU, '-smp', '1',
         '-m', '128M', '-icount', 'shift=0', '-nodefaults', '-display', 'none',
         '-no-reboot', '-kernel', 'avis-kernel', '-initrd', program,
         '-append', 'avis-run disk', '-drive', f'file={drive},format=raw,if=ide',
@@ -77,8 +82,7 @@ quit
 
 def check(qemu, seed, bank, seal, boot, ok):
     with TemporaryDirectory(dir='build') as folder:
-        # Keep the socket path short even in a deeply nested build tree.
-        directory = Path(folder).relative_to(Path.cwd()) if Path(folder).is_absolute() else Path(folder)
+        directory = Path(folder)
         drive = directory/'private.img'
         drive.write_bytes(seed())
         signal.alarm(50)

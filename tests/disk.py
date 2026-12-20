@@ -100,8 +100,8 @@ CONTRACT=[
     ('shrink-zero',SRC,'data[nodes[id].offset+first+j] = 0;','data[nodes[id].offset+first+j] = 1;','disk 28'),
     ('unlink-zero',SRC,'for j in BLOCK { data[k+j] = 0; }','data[k] = 0;','disk 15'),
     ('mask',SRC,'mode & 511 & ~creation_mask','mode & 511','disk 4'),
-    ('uid','src/syscall.goose','number == 108 { result = 1000; }',
-     'number == 108 { result = 1001; }','disk 4'),
+    ('uid','src/syscall.goose','number == 108 { result = task_gid; }',
+     'number == 108 { result = task_gid+1; }','disk 4'),
     ('EFBIG',SRC,'if b > disk_room() as u64 { return -27; }','if b > disk_room() as u64 { return -22; }','disk 17'),
     ('ENOSPC',SRC,'if id == disk_count() { return -28; }','if id == disk_count() { return -5; }','disk 19'),
     ('O_EXCL',SRC,'if (flags & 192) == 192 { return -17; }',
@@ -109,13 +109,17 @@ CONTRACT=[
 ]
 
 
+def rsp_failure(kernel):
+    top=apps.read_symbols(kernel)['stack_top']
+    return f'kernel RSP {top-8:#x}, expected {top:#x}'
+
+
 def return_cases():
-    top=apps.read_symbols('avis-kernel')['stack_top']
     path='arch/x86_64/boot.S'
     call='    call kernel_entry'
     return [
         ('return-rax',path,call,call+'\n    xor $1, %eax','kernel stop 0x41564952'),
-        ('return-rsp',path,call,call+'\n    sub $8, %rsp',f'kernel RSP {top-8:#x}, expected {top:#x}')
+        ('return-rsp',path,call,call+'\n    sub $8, %rsp',rsp_failure)
     ]
 
 

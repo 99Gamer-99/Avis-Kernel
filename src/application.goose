@@ -6,6 +6,47 @@ import src.serial;
 extern fn app_window(frames: const u32&, count: i64, b: const u32&, c: const u32&, d: const u32&, e: const u32&);
 extern fn module_window(first: i64, last: i64);
 extern fn app_seed() -> u64;
+
+// Publish only complete pairs. Neither a short read nor a clock value
+// may substitute for the generator when creating a new address space.
+fn random_pair(words: u64[:]) -> bool {
+    let first = app_seed();
+    let second = app_seed();
+    if first == 0 || second == 0 || first == second { return false; }
+    words[0] = first;
+    words[1] = second;
+    return true;
+}
+
+extern fn app_slide() -> i64;
+
+// The last directory entry also holds the optional PHDR copy at its
+// low end. At every slide the stack keeps a guard on either side.
+// Use independent words, never the bytes exported through AT_RANDOM.
+fn plan_layout(layout: u8[:]) -> bool {
+    let debug = app_slide() == 0;
+    if debug && !pie { return true; }
+    var draws: u64[2] = [0;2];
+    if !random_pair(draws) { return false; }
+    if !debug { layout[0] = (draws[0] & 255) as u8; }
+    for step in 128 {
+        let slot = ((draws[1] & 127) as i64 + step) % 128;
+        var free = true;
+        for g in VM_GROUPS {
+            if pts[256+slot+g] != 0 { free = false; break; }
+        }
+        if free { layout[1] = slot as u8; return true; }
+    }
+    return false;
+}
+
+fn use_layout(gap: u8, slot: u8) {
+    STACK_END = (USER_TOP-PAGE-(gap as i64)*PAGE) as u64;
+    STACK_BASE = (STACK_END as i64)-STACK_PAGES*PAGE;
+    VM_DIR = 256+(slot as i64);
+    VM_BASE = VM_DIR << 21;
+}
+
 var program_name: u8[64];
 var clear_tid: u64;
 var robust_head: u64;
@@ -62,6 +103,37 @@ fn decimal(number: i64) {
 // for image, brk and mmap still apply. The host workspace is shared.
 let PAGE_CEILING = MAX_FRAMES+4096+16;
 let TICK_CEILING = 100;
+let TASKS = 16;
+let POOL_MAX = TASKS*PAGE_CEILING+INITIAL_FRAMES;
+var pool_pages: i64;
+var pool_tasks: i64;
+
+// Immutable per launch. Unlike private quotas, this includes sleeping
+// siblings and the replacement image while the old image is still live.
+fn pool_options(low: const u8[:], start: i64) -> i64 {
+    let prefix = " pool ";
+    for j in prefix.len { if low[start+j] != prefix[j] { return -1; } }
+    var pos = start+prefix.len;
+    for j in 3 {
+        var value = 0;
+        let max = if j == 0 { POOL_MAX } else { if j == 1 { TASKS } else { FD_CAP } };
+        while low[pos] != 0 && low[pos] != ' ' {
+            let digit = low[pos];
+            if digit < '0' || digit > '9' { return -1; }
+            value = value*10+digit-'0';
+            if value > max { return -1; }
+            pos += 1;
+        }
+        if value == 0 || (j == 2 && value < 3) { return -1; }
+        if j == 0 { pool_pages = value; }
+        if j == 1 { pool_tasks = value; }
+        if j == 2 { fd_ceiling = value; return pos; }
+        if low[pos] != ' ' { return -1; }
+        pos += 1;
+    }
+    return -1;
+}
+
 var boot_pages: i64;
 var boot_ticks: u64;
 var page_cap: i64;
@@ -94,6 +166,34 @@ fn quota_options(low: const u8[:], start: i64) -> i64 {
     return pos;
 }
 
+// One trusted UID/GID pair per executable, independent of the volume
+// module. A single pair applies to both executables in a two-item queue.
+var launch_uid: i64[2];
+var launch_gid: i64[2];
+
+fn user_options(low: const u8[:], start: i64, slot: i64) -> i64 {
+    let prefix = " user ";
+    for j in prefix.len { if low[start+j] != prefix[j] { return -1; } }
+    var pos = start+prefix.len;
+    for j in 2 {
+        var id = 0;
+        while low[pos] != 0 && low[pos] != ' ' {
+            let ch = low[pos];
+            if ch < '0' || ch > '9' { return -1; }
+            id = 10*id + ch-'0';
+            if id > 65534 { return -1; }
+            pos += 1;
+        }
+        if id == 0 { return -1; }
+        if j == 0 {
+            if low[pos] != ' ' { return -1; }
+            launch_uid[slot] = id;
+            pos += 1;
+        } else { launch_gid[slot] = id; }
+    }
+    return pos;
+}
+
 // map_pages has already checked the bounds of the command line and modules.
 fn app_options(low: const u8[:], info: i64) -> bool {
     let flags = word32(low, info);
@@ -110,6 +210,33 @@ fn app_options(low: const u8[:], info: i64) -> bool {
     if low[cmd] == ' ' && low[cmd+1] == 'q' {
         cmd = quota_options(low,cmd);
         if cmd < 0 { return false; }
+    }
+    pool_pages = POOL_MAX;
+    pool_tasks = TASKS;
+    fd_ceiling = FD_CAP;
+    if low[cmd] == ' ' && low[cmd+1] == 'p' {
+        cmd = pool_options(low,cmd);
+        if cmd < 0 { return false; }
+    }
+    launch_uid[0] = 1000;
+    launch_gid[0] = 1000;
+    var users = 0;
+    while low[cmd] == ' ' && low[cmd+1] == 'u' {
+        if users == 2 { return false; }
+        cmd = user_options(low,cmd,users);
+        if cmd < 0 { return false; }
+        users += 1;
+    }
+    if users < 2 {
+        launch_uid[1] = launch_uid[0];
+        launch_gid[1] = launch_gid[0];
+    }
+    // Only the boot command can opt a volume into this data-only profile.
+    if low[cmd] == ' ' && low[cmd+1] == 'm' {
+        let media = " media";
+        for j in media.len { if low[cmd+j] != media[j] { return false; } }
+        cmd += media.len;
+        media_only = true;
     }
     if low[cmd] == ' ' && low[cmd+1] == 'f' && low[cmd+2] == 's' && low[cmd+3] == ' ' {
         fs_boot = true;
@@ -185,9 +312,11 @@ fn app_options(low: const u8[:], info: i64) -> bool {
         if low[cmd] != ' ' || low[cmd+1] != '4' || low[cmd+2] != '2' || low[cmd+3] != 0 { return false; }
         option42 = true;
     }
+    if media_only && (dyn_boot || ram_boot || (!fs_boot && !disk_boot)) { return false; }
     if (flags & 8) == 0 { return false; }
     module_total = word32(low, info+20);
     module_list = word32(low, info+24);
+    if users == 2 && module_total != (if fs_boot { 3 } else { 2 }) { return false; }
     if fs_boot { return module_total >= 2 && module_total <= 3; }
     return module_total > 0 && module_total <= 2;
 }
@@ -234,11 +363,10 @@ fn install(buf: u8[:], va: i64, index: i64, flags: i64) {
 // argc, argv[], NULL, envp terminator, then ELF auxiliary pairs. The
 // empty words and string terminators are in a freshly cleared page.
 var startup_aux: i64;
-fn startup(stack: u8[:]) -> u64 {
+fn startup(stack: u8[:], seeds: const u64[:]) -> u64 {
     for i in program_name.len { stack[PAGE-80+i] = program_name[i]; }
-    // Non-cryptographic variation for libc startup, never a kernel secret.
-    put64(stack, PAGE-96, app_seed());
-    put64(stack, PAGE-88, app_seed());
+    put64(stack, PAGE-96, seeds[0]);
+    put64(stack, PAGE-88, seeds[1]);
     let pass_path = (fs_boot && !dyn_boot) || disk_boot || net_port != 0;
     let at = if ram_boot { PAGE-1904 } else { if pass_path { PAGE-1520 } else { PAGE-400 } };
     put64(stack, at, if disk_read || net_port != 0 { 3 } else { if option42 || pass_path { 2 } else { 1 } });
@@ -254,7 +382,7 @@ fn startup(stack: u8[:]) -> u64 {
             for j in tmp_arg.len {
                 stack[PAGE-1328+j] = tmp_arg[j];
                 if tmp_arg[j] != 0 && (j == 0 || tmp_arg[j-1] == 0) {
-                    put64(stack,at+24+8*index,(STACK_END-1328+j) as u64);
+                    put64(stack,at+24+8*index,STACK_END-1328+(j as u64));
                     index += 1;
                 }
             }
@@ -281,7 +409,8 @@ fn startup(stack: u8[:]) -> u64 {
     put64(stack, aux+96, 16); put64(stack, aux+104, 0x07000001);
     for i in 4 {
         put64(stack, aux+112+16*i, (11+i) as u64);
-        put64(stack, aux+120+16*i, 1000);
+        let identity = if i < 2 { task_uid } else { task_gid };
+        put64(stack, aux+120+16*i, identity as u64);
     }
     put64(stack, aux+176, 23); put64(stack, aux+184, 0);
     put64(stack, aux+192, 17); put64(stack, aux+200, 100);
@@ -292,10 +421,10 @@ fn startup(stack: u8[:]) -> u64 {
         put64(stack,aux+240,8); put64(stack,aux+248,0);
         put64(stack,aux+256,0); put64(stack,aux+264,0);
     }
-    return (STACK_END - PAGE + at) as u64;
+    return STACK_END - PAGE + (at as u64);
 }
 
-fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:]) {
+fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:], seeds: const u64[:]) {
     for i in nframes { vm_wipe(buf,i*PAGE); }
     put64(buf, 0, (physical(1) as u64) | 7);
     put64(buf, PAGE, (physical(2) as u64) | 7);
@@ -331,7 +460,7 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:]) {
     launch[4] = ((module_index-1) % 2) as u64;
     launch[0] = physical(0) as u64;
     launch[1] = if pie { ld_pc } else { image_pc };
-    launch[2] = startup(buf[index*PAGE..(index+1)*PAGE]);
+    launch[2] = startup(buf[index*PAGE..(index+1)*PAGE], seeds);
 }
 
 fn reject_image(reason: i64) -> u32 {
@@ -344,6 +473,7 @@ fn reject_image(reason: i64) -> u32 {
     if reason == 48 { report(" ENOEXEC"); }
     if reason == 49 { report(" ENAMETOOLONG"); }
     if reason == 50 { report(" ENOMEM"); }
+    if reason == 51 { report(" EAGAIN"); }
     if reason == 8 { report(" ET_REL desteklenmiyor"); }
     if reason == 16 { report(" dinamik yükleyici desteklenmiyor"); }
     serial_write(10);
@@ -406,7 +536,11 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
     if reason != 0 { return reject_image(reason); }
     let next = count_tables();
     if nframes > INITIAL_FRAMES || nframes*PAGE > buf.len { return reject_image(34); }
-    if nframes > boot_pages { return reject_image(50); }
+    if nframes > boot_pages || nframes > pool_pages { return reject_image(50); }
+    var seeds: u64[2] = [0; 2];
+    var layout: u8[2] = [0;2];
+    if !random_pair(seeds) || !plan_layout(layout) { return reject_image(51); }
+    use_layout(layout[0],layout[1]);
     for i in nframes {
         set_pfn(i,(take_page(states)/PAGE) as u32);
         if physical(i) == 0 {
@@ -419,7 +553,10 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
         return reject_image(35);
     }
     map_owned(nframes);
-    construct(file, buf, next, launch);
+    let slot = module_index - (if fs_boot { 2 } else { 1 });
+    task_uid = launch_uid[slot];
+    task_gid = launch_gid[slot];
+    construct(file, buf, next, launch, seeds);
     page_cap = boot_pages;
     tick_cap = boot_ticks;
     spent = 0;
@@ -485,9 +622,12 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
 fn prepare_image(file: const u8[:], buf: const u8[:]) -> i64 {
     pie = fs_boot && !disk_boot && file.len >= 18 && elf16(file,16) == 3;
     if !pie { return validate_image(file); }
+    if media_only { return 47; }
     // Separate non-overlapping windows for the main image and interpreter.
-    PIE_BASE = 0x400000 + (app_seed() & 0x07fff000);
-    LD_BASE = 0x10000000 + (app_seed() & 0x07fff000);
+    var offsets: u64[2] = [0; 2];
+    if !random_pair(offsets) { return 51; }
+    PIE_BASE = 0x400000 + (offsets[0] & 0x07fff000);
+    LD_BASE = 0x10000000 + (offsets[1] & 0x07fff000);
     return validate_pair(file,buf[fs_start..fs_start+fs_size]);
 }
 
