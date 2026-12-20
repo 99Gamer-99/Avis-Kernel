@@ -493,3 +493,145 @@ app_trap:
     ret
 .size app_trap,.-app_trap
 .section .note.GNU-stack,"",@progbits
+
+.text
+/* SysV leaves. Return one unmodified scan code or COM1 byte + 256.
+ * The caller runs inside a syscall with IF set and no runnable peer.
+ * Subtract only halted PIT intervals from the application CPU budget.
+ * Do not reset the elapsed counter or suppress the pending IRQ. */
+.globl tty_input
+.type tty_input,@function
+tty_input:
+    mov $0x3fd,%dx
+    in %dx,%al
+    cmp $255,%al
+    je .Lkeyboard
+    test $1,%al
+    jz .Lkeyboard
+    mov %al,%cl
+    mov $0x3f8,%dx
+    in %dx,%al
+    test $0x1e,%cl
+    jnz .Ltty_error
+    movzbl %al,%eax
+    add $256,%eax
+    ret
+.Lkeyboard:
+    in $0x64,%al
+    test $1,%al
+    jz .Lsleep
+    mov %al,%cl
+    in $0x60,%al
+    test $0x20,%cl               /* ignore auxiliary devices */
+    jnz .Lsleep
+    test $0xc0,%cl               /* parity/timeout invalidates this line */
+    jnz .Ltty_error
+    movzbl %al,%eax
+    ret
+.Ltty_error:
+    mov $-1,%rax
+    ret
+.Lsleep:
+    cli
+    mov irq_ticks(%rip),%rcx
+    sti
+    hlt
+    sub irq_ticks(%rip),%rcx
+    sub %rcx,app_base_ticks(%rip)
+    jmp tty_input
+.size tty_input,.-tty_input
+
+.globl pit_count
+.type pit_count,@function
+pit_count:
+    mov irq_ticks(%rip),%rax
+    ret
+.size pit_count,.-pit_count
+
+/* Called with goose_active set and no ready peer. Preserve the caller's
+ * IF. A tick arriving between testing the deadline and HLT must wake us.
+ * Only subtract intervals actually spent halted from the CPU counter. */
+.globl pit_idle_until
+.type pit_idle_until,@function
+pit_idle_until:
+    pushfq
+    cli
+    mov irq_ticks(%rip),%rcx
+    cmp %rdi,%rcx
+    jae .Lwait_done
+    mov %rcx,%rax
+.Lwait_next:
+    sti
+    hlt
+    cli
+    mov irq_ticks(%rip),%rdx
+    cmp %rdi,%rdx
+    jb .Lwait_next
+    sub %rax,%rdx
+    add %rdx,app_base_ticks(%rip)
+.Lwait_done:
+    popfq
+    ret
+.size pit_idle_until,.-pit_idle_until
+
+/* Explicit stores for the two private 16-byte sampling buffers. */
+.globl clear_sample,clear_pair
+.type clear_sample,@function
+.type clear_pair,@function
+clear_sample:
+clear_pair:
+    movq $0,(%rdi)
+    movq $0,8(%rdi)
+    ret
+.size clear_sample,.-clear_sample
+.size clear_pair,.-clear_pair
+
+/* Copy the self-contained Win64 ABI bridge into a new RX user page.
+ * RDI=staging alias, leaf, only caller-saved registers changed. */
+.globl win_copy
+.type win_copy,@function
+win_copy:
+    lea .Lwin(%rip),%rsi
+    mov $(.Lwin_end-.Lwin),%ecx
+    rep movsb
+    ret
+.size win_copy,.-win_copy
+.section .rodata
+.Lwin:
+    sub $32,%rsp
+    call *.Lwin_entry(%rip)
+    mov %eax,%ecx
+    jmp .Lwin_exit
+    .org .Lwin+32
+.Lwin_exit:
+    mov %ecx,%edi
+    mov $60,%eax
+    syscall
+    ud2
+    .org .Lwin+64
+    mov $1,%eax
+    cmp $-11,%ecx
+    je 1f
+    inc %eax
+    cmp $-12,%ecx
+    je 1f
+    mov $-1,%rax
+1:  ret
+    .org .Lwin+96
+    xor %eax,%eax
+    cmpq $0,40(%rsp)
+    jne 1f
+    push %rdi
+    push %rsi
+    mov %rcx,%rdi
+    mov %rdx,%rsi
+    mov %r8d,%edx
+    mov %r9,%r10
+    mov $0x4159,%eax
+    syscall
+    pop %rsi
+    pop %rdi
+1:  ret
+    .org .Lwin+160
+.Lwin_entry: .quad 0
+.Lwin_end:

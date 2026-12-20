@@ -1,5 +1,6 @@
 import src.localnet;
 import src.keyboard;
+import src.terminal;
 
 // Only the host root contains buf, a supervisor-only view of the owned frames.
 // Recheck the entire translation, ignoring only hardware accessed/dirty bits.
@@ -47,7 +48,13 @@ fn console_write(buf: const u8[:], fd: u64, address: u64, length: u64) -> i64 {
         var part = PAGE - pos % PAGE;
         if part > stop - pos { part = stop - pos; }
         if part > bounce.len { part = bounce.len; }
-        for i in part { bounce[i] = buf[src+i]; }
+        // Interactive text follows the shell's ASCII display policy even
+        // for independent programs. Non-interactive streams remain binary.
+        for i in part {
+            let ch = buf[src+i];
+            if console_boot && ch != 10 && (ch < 32 || ch > 126) { bounce[i] = '?'; }
+            else { bounce[i] = ch; }
+        }
         serial_write_str(bounce[0], part);
         for i in part { bounce[i] = 0; }
         pos += part;
@@ -125,7 +132,7 @@ fn console_stat(buf: u8[:], fd: u64, address: u64) -> i64 {
 fn stack_limit(buf: u8[:], pid: u64, resource: u64, change: u64, out: u64) -> i64 {
     if (pid != 0 && pid != 1) || change != 0 { return -1; }
     if resource != 3 && resource != 7 { return -22; }
-    let amount = if resource == 3 { STACK_PAGES*PAGE } else { if fs_count > 0 || fd_ceiling < FD_CAP { fd_ceiling } else { 3 } };
+    let amount = if resource == 3 { STACK_PAGES*PAGE + console_extra_pages()*PAGE } else { if fs_count > 0 || fd_ceiling < FD_CAP { fd_ceiling } else { 3 } };
     var limits: u8[16] = [0; 16];
     put64(limits, 0, amount as u64);
     put64(limits, 8, amount as u64);
@@ -170,6 +177,13 @@ fn startup_bytes(buf: u8[:], dest: u64, size: u64, flags: u64) -> i64 {
     if !random_pair(seeds) { return -11; }
     put64(bytes, 0, seeds[0]);
     put64(bytes, 8, seeds[1]);
+    let rc = send_sample(buf,dest,bytes,size);
+    clear_sample(bytes[0]);
+    clear_pair(seeds[0]);
+    return rc;
+}
+
+fn send_sample(buf: u8[:], dest: u64, bytes: const u8[:], size: u64) -> i64 {
     if copy_out(buf, dest, bytes[0..size as i64]) != 0 { return -14; }
     return size as i64;
 }
@@ -277,8 +291,10 @@ var trap_owner: i64;
 export fn avis_deadline(elapsed: u64, frame: u64[:], buf: u8[:], turn: u64,
                         states: u8[:], procs: u8[:]) -> u32 {
     if !app_live { return 1; }
-    // Independent hard stop for the entire module, including fork loops.
-    if elapsed >= 100 { return terminate_fault(32, 0); }
+    // Whole module normally, one foreground job in the interactive profile.
+    // Neither fork nor exec moves the start. Only PID 1 can read a new line.
+    let job_elapsed = elapsed-command_start;
+    if job_elapsed >= 100 { return terminate_fault(32, 0); }
     let delta = elapsed-accounted;
     accounted = elapsed;
     if who == trap_owner {
@@ -333,7 +349,54 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     let c = frame[11];
     let d = frame[5];
     var result = -38;
-    if number == 39 { result = who+1; }
+    if win_image {
+        result = -1;
+        if number == 0x4159 { result = win_write(buf,a,b,c,d); }
+    } else if a < 3 && (number == 0 || number == 1 || number == 3 || number == 5 || number == 20) &&
+       (stdio_open & (1 << (a as i64))) == 0 { result = -9; }
+    else if number == 3 && a < 3 {
+        stdio_open &= ~(1 << (a as i64));
+        result = 0;
+    } else if number == 0x4158 {
+        result = -22;
+        if a == 0 && b == 0 { result = task_allow; }
+        if a == 1 && b <= 31 {
+            result = -1;
+            if (b & (task_allow as u64)) == b { task_allow = b as i64; result = 0; }
+        }
+    } else if number == 0x415a {
+        result = audit_read(a,b,c);
+    } else if !class_allowed(number,a) { result = -1; }
+    else if console_boot && fs_boot && (number == 258 || number == 263 ||
+        number == 264 || number == 266 || number == 77) { result = -30; }
+    else if number == 39 { result = who+1; }
+    else if number == 63 { result = os_name(buf,a); }
+    else if number == 72 && !disk_boot && fs_count > 0 && !is_socket(a) { result = avfs_fcntl(procs,a,b,c); }
+    else if number == 79 { result = root_name(buf,a,b); }
+    else if number == 204 {
+        // User tasks are scheduled only on CPU 0, including the duo build.
+        // This profile supports queries on the calling task only.
+        result = -95;
+        if a == 0 || a == (who+1) as u64 {
+            result = -22;
+            if b >= 8 && b <= 0xffffffff && b % 8 == 0 {
+                var mask: u8[8] = [0;8];
+                mask[0] = 1;
+                result = copy_out(buf,c,mask);
+                if result == 0 { result = 8; }
+            }
+        }
+    }
+    else if number == 228 { result = uptime(buf,a,b); }
+    else if number == 35 || number == 230 {
+        result = if number == 35 { sleep_request(buf,1,0,a) } else { sleep_request(buf,a,b,c) };
+        if result == 0 && wake_tick[who] != 0 { frame[14] = 0; return 2; }
+    }
+    else if number == 24 { frame[14] = 0; return 2; }
+    else if number == 217 && !disk_boot {
+        result = -9;
+        if fs_count > 0 { result = dir_read(buf,buf[fs_start..fs_start+fs_size],a,b,c); }
+    }
     else if number == 0x4156 { result = quota(a,b,c); }
     else if number == 0x4157 { result = fd_limit(a,b); }
     else if number == 102 || number == 107 { result = task_uid; }
@@ -362,7 +425,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         procs[retry] = 0;
     }
     else if net_port != 0 && (number == 56 || number == 57 || number == 59) { result = -95; }
-    else if disk_boot && (mode_call(number) || number == 257 || number == 437 || number == 258 || number == 264 || number == 266 ||
+    else if disk_boot && (number == 217 || mode_call(number) || number == 257 || number == 437 || number == 258 || number == 264 || number == 266 ||
         number == 263 || (number == 267 && a >= 3 && a < FD_CAP) || number == 77 ||
         number == 74 || number == 75 || (a >= 3 && (number == 0 || number == 1 ||
         number == 3 || number == 8 || number == 5))) {
@@ -378,11 +441,13 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     else if number == 56 {
         result = -22;
         if b == 0 { result = fork_process(buf,states,procs,frame,a,if a == 17 { 0 } else { d }); }
-    } else if number == 59 {
+    } else if number == EXEC_WIN && (b != 0 || c != 0 || d != 0) {
+        result = -22;
+    } else if number == 59 || number == EXEC_WIN {
         result = replace_image(buf,states,procs,frame,a,b,c);
         if packed { tmp_release(buf,states); }
         for j in STRIDE { procs[TASKS*STRIDE+j] = 0; }
-        if !family { for j in STRIDE { procs[j] = 0; } }
+        if !family { for j in KEY_AT { procs[j] = 0; } }
         if result == 0 { return 0; }
     } else if number == 61 {
         result = -22;
@@ -392,20 +457,35 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         result = console_vector(buf,a,b,c);
     } else if fs_count > 0 && mode_call(number) {
         result = path_mode(buf,buf[fs_start..fs_start+fs_size],number,a,b,c);
-    } else if pie && number == 262 {
+    } else if !disk_boot && fs_count > 0 && (number == 89 || number == 267) {
+        if number == 89 { result = avfs_link(buf,0xffffff9c,a,b,c); }
+        else { result = avfs_link(buf,a,b,c,d); }
+    } else if !disk_boot && fs_count > 0 && number == 262 {
         let len = read_path(buf,b);
         result = len;
         if len >= 0 {
-            result = resolve_path(buf[fs_start..fs_start+fs_size],a,len);
+            result = walk_entry(buf[fs_start..fs_start+fs_size],a,len,0,(d & 256) != 0);
             if result >= 0 {
-                if d != 0 { result = -22; }
+                if (d & ~0x900) != 0 { result = -22; }
                 else { result = ro_stat(buf,result,c); }
             }
         }
     } else if (number == 257 || number == 437) && fs_count > 0 {
         result = open_request(buf,buf[fs_start..fs_start+fs_size],number,a,b,c,d);
     } else if number == 0 && a == 0 {
-        result = read_keys(buf,b,c);
+        if console_boot {
+            result = -11;
+            if who == 0 && (!family || !has_peer(procs)) {
+                result = terminal_read(buf,b,c);
+                // Do not renew explicit lower quotas, short reads, interrupts,
+                // overlong input, empty lines or reads that failed validation.
+                if result > 1 && tick_cap == TICK_CEILING && elapsed-command_start < TICK_CEILING {
+                    command_start = elapsed;
+                    sleep_charge = 0;
+                    spent = 0;
+                }
+            }
+        } else { result = read_keys(buf,b,c); }
     } else if number == 0 || number == 3 || number == 8 || (number == 5 && a >= 3) {
         result = ro_io(buf,number,a,b,c);
     } else if number == 1 {
@@ -442,9 +522,12 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         // No restartable sequences. Let libc select its fallback.
         result = -38;
     }
-    if family && result >= 0 && a >= 3 && a < FD_CAP &&
-       (number == 0 || number == 1 || number == 3 || number == 8) {
+    if result >= 0 && a >= 3 && a < FD_CAP &&
+       (number == 0 || number == 1 || number == 3 || number == 8 || number == 217) {
         share_file(procs,a as i64,-1,number == 3);
+    }
+    if console_boot && (result == -1 || result == -13 || result == -30) {
+        record_denial(number,result);
     }
     frame[14] = result as u64;
     return 0;

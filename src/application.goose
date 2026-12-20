@@ -1,11 +1,14 @@
 import src.disk;
 import src.serial;
+import src.windows;
 
 // The supervisor window exists only in the host root. Page indices in it
 // are private to this run. No file, stack or syscall input supplies a PFN.
 extern fn app_window(frames: const u32&, count: i64, b: const u32&, c: const u32&, d: const u32&, e: const u32&);
 extern fn module_window(first: i64, last: i64);
 extern fn app_seed() -> u64;
+extern fn clear_sample(at: u8&);
+extern fn clear_pair(at: u64&);
 
 // Publish only complete pairs. Neither a short read nor a clock value
 // may substitute for the generator when creating a new address space.
@@ -35,14 +38,22 @@ fn plan_layout(layout: u8[:]) -> bool {
         for g in VM_GROUPS {
             if pts[256+slot+g] != 0 { free = false; break; }
         }
-        if free { layout[1] = slot as u8; return true; }
+        if free { layout[1] = slot as u8; clear_pair(draws[0]); return true; }
     }
+    clear_pair(draws[0]);
     return false;
+}
+
+// Some dynamic console tools put 256 KiB of I/O buffers on the stack.
+// Charge the extra pages to the existing task and family limits.
+// In PD slot 511, 1 guard + 255 slide + 80 stack + 1 guard < 511.
+fn console_extra_pages() -> i64 {
+    return if console_boot && pie { 64 } else { 0 };
 }
 
 fn use_layout(gap: u8, slot: u8) {
     STACK_END = (USER_TOP-PAGE-(gap as i64)*PAGE) as u64;
-    STACK_BASE = (STACK_END as i64)-STACK_PAGES*PAGE;
+    STACK_BASE = (STACK_END as i64)-(STACK_PAGES+console_extra_pages())*PAGE;
     VM_DIR = 256+(slot as i64);
     VM_BASE = VM_DIR << 21;
 }
@@ -84,6 +95,8 @@ var app_fault: i64;
 var app_error: u64;
 var first_leaf: i64;
 var option42: bool;
+var console_boot: bool;
+var live_cd: bool;
 var module_list: i64;
 var module_total: i64;
 var net_port: i64;
@@ -140,6 +153,7 @@ var page_cap: i64;
 var tick_cap: u64;
 var spent: u64;
 var accounted: u64;
+var command_start: u64;
 
 // Parse two positive decimal values, leaving the next option separator.
 fn quota_options(low: const u8[:], start: i64) -> i64 {
@@ -231,6 +245,31 @@ fn app_options(low: const u8[:], info: i64) -> bool {
         launch_uid[1] = launch_uid[0];
         launch_gid[1] = launch_gid[0];
     }
+    if low[cmd] == 32 && low[cmd+1] == 119 {
+        let mode = " win";
+        for j in mode.len { if low[cmd+j] != mode[j] { return false; } }
+        cmd += mode.len;
+        if low[cmd] != 0 { return false; }
+        win_image = true;
+    }
+    if low[cmd] == ' ' && low[cmd+1] == 'c' {
+        let mode = " console";
+        for j in mode.len { if low[cmd+j] != mode[j] { return false; } }
+        cmd += mode.len;
+        console_boot = true;
+        if low[cmd] == ' ' && low[cmd+1] == 'l' {
+            let profile = " live";
+            for j in profile.len { if low[cmd+j] != profile[j] { return false; } }
+            cmd += profile.len;
+            if low[cmd] != 0 { return false; }
+            live_cd = true;
+            fs_arg[0] = '@';
+        }
+        if low[cmd] == 0 {
+            disk_boot = true;
+            ram_boot = true;
+        } else if low[cmd] != ' ' || (low[cmd+1] != 'd' && low[cmd+1] != 'f') { return false; }
+    }
     // Only the boot command can opt a volume into this data-only profile.
     if low[cmd] == ' ' && low[cmd+1] == 'm' {
         let media = " media";
@@ -312,10 +351,13 @@ fn app_options(low: const u8[:], info: i64) -> bool {
         if low[cmd] != ' ' || low[cmd+1] != '4' || low[cmd+2] != '2' || low[cmd+3] != 0 { return false; }
         option42 = true;
     }
+    if console_boot && (dyn_boot || disk_read) { return false; }
     if media_only && (dyn_boot || ram_boot || (!fs_boot && !disk_boot)) { return false; }
     if (flags & 8) == 0 { return false; }
     module_total = word32(low, info+20);
     module_list = word32(low, info+24);
+    if win_image && module_total != 1 { return false; }
+    if console_boot && module_total != (if fs_boot { 2 } else { 1 }) { return false; }
     if users == 2 && module_total != (if fs_boot { 3 } else { 2 }) { return false; }
     if fs_boot { return module_total >= 2 && module_total <= 3; }
     return module_total > 0 && module_total <= 2;
@@ -329,7 +371,7 @@ fn count_tables() -> i64 {
     for i in pts.len { pts[i] = 0; }
     // One PML4, one PDPT, one PD. PD[0] points to kernel_pt.
     var count = 3;
-    var leaves = STACK_PAGES;
+    var leaves = STACK_PAGES+console_extra_pages();
     if phdr_va == 0 { leaves += 1; }
     pts[511] = count as u8;
     count += 1;
@@ -445,6 +487,7 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:], seeds: co
             for j in full { proc_copy(buf[dest+j*PAGE],file[s.offset+j*PAGE]); }
             for j in s.size%PAGE { buf[dest+full*PAGE+j] = file[s.offset+full*PAGE+j]; }
         }
+        if win_image { win_fixup(buf,dest,s); }
         for j in s.pages { install(buf, s.base+j*PAGE, index+j, s.flags); }
         index += s.pages;
     }
@@ -455,17 +498,24 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:], seeds: co
         install(buf, HEADER_PAGE, index, 4);
         index += 1;
     }
-    for j in STACK_PAGES { install(buf, STACK_BASE+j*PAGE, index+j, 6); }
+    for j in STACK_PAGES+console_extra_pages() { install(buf, STACK_BASE+j*PAGE, index+j, 6); }
     index += STACK_PAGES-1;
+    index += console_extra_pages();
     launch[4] = ((module_index-1) % 2) as u64;
     launch[0] = physical(0) as u64;
+    if win_image {
+        launch[1] = WIN_SHIM;
+        launch[2] = STACK_END-64;
+        return;
+    }
     launch[1] = if pie { ld_pc } else { image_pc };
     launch[2] = startup(buf[index*PAGE..(index+1)*PAGE], seeds);
 }
 
 fn reject_image(reason: i64) -> u32 {
     if fs_boot && module_index == 1 { module_index = module_total; }
-    report("ELF REJECT ");
+    if win_image { report("PE REJECT "); }
+    else { report("ELF REJECT "); }
     decimal(reason);
     if reason == 7 { report(" ET_DYN desteklenmiyor, dinamik yükleyici desteklenmiyor"); }
     if reason == 46 { report(" ENOENT"); }
@@ -539,16 +589,18 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
     if nframes > boot_pages || nframes > pool_pages { return reject_image(50); }
     var seeds: u64[2] = [0; 2];
     var layout: u8[2] = [0;2];
-    if !random_pair(seeds) || !plan_layout(layout) { return reject_image(51); }
+    if !random_pair(seeds) || !plan_layout(layout) { clear_pair(seeds[0]); return reject_image(51); }
     use_layout(layout[0],layout[1]);
     for i in nframes {
         set_pfn(i,(take_page(states)/PAGE) as u32);
         if physical(i) == 0 {
+            clear_pair(seeds[0]);
             for j in i { if !give_page(states, physical(j)) { return 0xe601; } }
             return reject_image(35);
         }
     }
     if !open_work(buf,states) {
+        clear_pair(seeds[0]);
         for i in nframes { if !give_page(states,physical(i)) { return 0xe601; } }
         return reject_image(35);
     }
@@ -557,10 +609,14 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
     task_uid = launch_uid[slot];
     task_gid = launch_gid[slot];
     construct(file, buf, next, launch, seeds);
+    clear_pair(seeds[0]);
+    stdio_open = 7;
+    task_allow = if console_boot { if ram_boot && !live_cd { 3 } else { 15 } } else { 31 };
     page_cap = boot_pages;
     tick_cap = boot_ticks;
     spent = 0;
     accounted = 0;
+    command_start = 0;
     app_status = 0;
     app_fault = 0;
     app_error = 0;
@@ -574,7 +630,7 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
     // Check removal before the unconditional wipe, including failed launches.
     if disk_boot {
         if ram_boot {
-            if mounted && elf64(buf,TMP_AT+16) != 3 { app_status = 125; }
+            if !console_boot && mounted && elf64(buf,TMP_AT+16) != 3 { app_status = 125; }
             tmp_release(buf,states);
         }
         for j in BANK*BLOCK { procs[DISK_AT+j] = 0; }
@@ -608,6 +664,16 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
     report(" REAP ");
     decimal(nframes);
     report(" OK\n");
+    task_allow = 0;
+    denied_total = 0;
+    for i in denials.len { denials[i] = 0; }
+    for i in program_name.len { program_name[i] = 0; }
+    win_iat = 0;
+    for i in win_slots.len { win_slots[i] = 0; }
+    stdio_open = 0;
+    tty_cr = false;
+    tty_shift = 0;
+    tty_e0 = false;
     creation_mask = 18;
     release_files();
     clear_tid = 0;
@@ -620,6 +686,7 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
 // Test images use the runtime linker's normal absolute path. Never open a
 // host file or execute a path supplied outside the mounted AVFS volume.
 fn prepare_image(file: const u8[:], buf: const u8[:]) -> i64 {
+    if win_image { pie = false; return win_validate(file); }
     pie = fs_boot && !disk_boot && file.len >= 18 && elf16(file,16) == 3;
     if !pie { return validate_image(file); }
     if media_only { return 47; }
@@ -628,6 +695,7 @@ fn prepare_image(file: const u8[:], buf: const u8[:]) -> i64 {
     if !random_pair(offsets) { return 51; }
     PIE_BASE = 0x400000 + (offsets[0] & 0x07fff000);
     LD_BASE = 0x10000000 + (offsets[1] & 0x07fff000);
+    clear_pair(offsets[0]);
     return validate_pair(file,buf[fs_start..fs_start+fs_size]);
 }
 

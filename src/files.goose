@@ -133,6 +133,12 @@ let NOFOLLOW = 0x20000;
 // Pin the initial directory by node index for the whole walk. No process
 // switch can occur between pathname validation and use of the selected node.
 fn walk_path(storage_ro: const u8[:], dir: u64, length: i64, policy: u64) -> i64 {
+    return walk_entry(storage_ro,dir,length,policy,false);
+}
+
+// Only AVFS metadata queries can select the final link itself. Open,
+// traversal through a link and paths with trailing slash keep normal rules.
+fn walk_entry(storage_ro: const u8[:], dir: u64, length: i64, policy: u64, link_itself: bool) -> i64 {
     let beneath = (policy & BENEATH) != 0;
     let rooted = (policy & IN_ROOT) != 0;
     if beneath && pathbuf[0] == '/' { return -18; }
@@ -172,6 +178,7 @@ fn walk_path(storage_ro: const u8[:], dir: u64, length: i64, policy: u64) -> i64
         if n.kind != 3 { current = id; continue; }
         if pos == end && (policy & 192) == 192 { return -17; }
         if (policy & NO_SYMLINKS) != 0 || (pos == end && (policy & NOFOLLOW) != 0) { return -40; }
+        if link_itself && pos == end { return id; }
         links += 1;
         if links > 40 { return -40; }
         let rest = end-pos;
@@ -192,7 +199,10 @@ fn walk_path(storage_ro: const u8[:], dir: u64, length: i64, policy: u64) -> i64
     return current;
 }
 
-fn ro_open(buf: const u8[:], dir: u64, path: u64, flags: u64, policy: u64) -> i64 {
+fn ro_open(buf: const u8[:], dir: u64, path: u64, requested: u64, policy: u64) -> i64 {
+    // AVFS contains only memory-backed files and directories. O_NOCTTY
+    // has no effect and reads cannot block, even with O_NONBLOCK.
+    let flags = requested & ~0x900;
     if (flags & ~0x90000) != 0 { return -22; }
     let n = read_path(buf,path);
     if n < 0 { return n; }
@@ -203,6 +213,9 @@ fn ro_open(buf: const u8[:], dir: u64, path: u64, flags: u64, policy: u64) -> i6
         if i >= 3 && i < fd_ceiling && handles[i].node == 0 && handles[i].pos == 0 {
             let rights = if nodes[id].kind == 2 { FD_LOOKUP | FD_STAT } else { FD_READ | FD_SEEK | FD_STAT | FD_MAP };
             handles[i] = Handle { id+1, 0, (flags & 0x80000) != 0, rights as u8 };
+            // The saved flags byte belongs to this read-only descriptor.
+            // Keep O_NONBLOCK, O_DIRECTORY and O_NOFOLLOW for F_GETFL.
+            disk_flags[i] = (((requested & 0x10800) | (policy & NOFOLLOW)) >> 11) as u8;
             return i;
         }
     }
@@ -245,7 +258,7 @@ fn ro_io(buf: u8[:], number: u64, fd: u64, b: u64, c: u64) -> i64 {
 fn release_files() {
     for i in FD_CAP { handles[i] = Handle { .. }; }
     for i in FD_CAP { disk_flags[i] = 0; }
-    for i in PATH_CAP { pathbuf[i] = 0; }
+    for i in pathbuf.len { pathbuf[i] = 0; }
 }
 
 fn ro_stat(buf: u8[:], id: i64, address: u64) -> i64 {
@@ -254,8 +267,43 @@ fn ro_stat(buf: u8[:], id: i64, address: u64) -> i64 {
     put64(fields,8,(id+1) as u64);
     put64(fields,16,1);
     put64(fields,24,if n.kind == 2 { 0x416d } else { if n.kind == 5 { 0x816d } else { 0x81a4 } });
+    if n.kind == 3 { put64(fields,24,0xa1ff); }
     put64(fields,48,n.size as u64);
     put64(fields,56,PAGE);
     put64(fields,64,(((n.size+PAGE-1)/PAGE)*8) as u64);
     return copy_out(buf,address,fields);
+}
+
+fn avfs_fcntl(p: u8[:], fd: u64, op: u64, value: u64) -> i64 {
+    if op > 3 && op != 1030 { return -38; }
+    if fd >= FD_CAP { return -9; }
+    let i = fd as i64;
+    if i < 3 {
+        if (stdio_open & (1 << i)) == 0 { return -9; }
+        if op != 1 && op != 3 { return -95; }
+        return if op == 3 && i != 0 { 1 } else { 0 };
+    }
+    if handles[i].node == 0 { return -9; }
+    if op == 0 || op == 1030 { return duplicate_file(p,i,value,op == 1030); }
+    if op == 1 { return if handles[i].cloexec { 1 } else { 0 }; }
+    if op == 2 {
+        if value > 1 { return -22; }
+        handles[i].cloexec = value != 0;
+        return 0;
+    }
+    return 0x8000 | ((disk_flags[i] as i64) << 11);
+}
+
+fn avfs_link(buf: u8[:], dir: u64, path: u64, dest: u64, size: u64) -> i64 {
+    if size == 0 || size > 0x7fffffff { return -22; }
+    let length = read_path(buf,path);
+    if length < 0 { return length; }
+    let data = buf[fs_start..fs_start+fs_size];
+    let id = walk_entry(data,dir,length,0,true);
+    if id < 0 { return id; }
+    let n = nodes[id];
+    if n.kind != 3 { return -22; }
+    let count = if size < n.size as u64 { size as i64 } else { n.size };
+    if copy_out(buf,dest,data[n.offset..n.offset+count]) != 0 { return -14; }
+    return count;
 }

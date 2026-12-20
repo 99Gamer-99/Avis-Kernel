@@ -103,6 +103,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
     var executable = false;
     var entry_ok = false;
     var total = 0;
+    var zero_pages = 0;
     for i in phnum {
         let h = phoff + i * 56;
         let tag = elf32(file, h);
@@ -145,8 +146,20 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
             if start < loads[j].base + loads[j].pages*PAGE && loads[j].base < stop { return 29; }
         }
         let n = (stop - start) / PAGE;
-        if n > (if bias == 0 { MAX_LOAD_PAGES } else { 256 }) - total { return 30; }
-        total += n;
+        // Only a console PIE gets a separate BSS allowance. A page with
+        // even one file byte stays under the regular file-backed limit.
+        var counted = n;
+        if console_boot && bias == PIE_BASE && flags == 6 {
+            counted = if size == 0 { 0 } else { (addr-start+(size as i64)+PAGE-1)/PAGE };
+            zero_pages += n-counted;
+            if zero_pages > 256 {
+                // A separate allowance, reported as the same aggregate page error.
+                return 30;
+            }
+        }
+        let limit = if bias == 0 { MAX_LOAD_PAGES } else { 256 };
+        if counted > limit-total { return 30; }
+        total += counted;
         if (flags & 1) != 0 {
             executable = true;
             if image_pc >= va && image_pc < va + mem { entry_ok = true; }

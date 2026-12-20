@@ -85,6 +85,7 @@ export fn avis_finish(pool: const u8[:]) -> u32 {
     return BOOT_OK;
 }
 
+extern fn duo_count(length: i64) -> i64;
 extern fn vm_width() -> i64;
 extern fn vm_metadata(first: i64, pages: i64);
 export fn avis_layout(low: const u8[:], info: u32, kernel_end: u64) -> i64 {
@@ -121,10 +122,16 @@ export fn avis_pages(low: const u8[:], info: u32, kernel_end: u64, states: u8[:]
             prev = ((end+PAGE-1)/PAGE)*PAGE;
         }
     }
+    let both = duo_count(states.len);
+    if both < -1 { report("SMP START FAILED\n"); return 0xe303; }
     let count = exercise_pages(states);
     if count < 0 {
         report("INVALID PAGE\n");
         return 0xe302;
+    }
+    if both >= 0 {
+        if both != count { report("SMP COUNT FAILED\n"); return 0xe304; }
+        report("SMP 0+1 FREE MAP OK\n");
     }
     report("PAGES ");
     var divisor = 100000000;

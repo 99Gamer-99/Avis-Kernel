@@ -38,6 +38,10 @@ fn has_peer(p: const u8[:]) -> bool {
     }
     return false;
 }
+// Syscall classes are per task. Save in a previously unused byte before
+// the wait status. Fork inherits and exec cannot expand these rights.
+var task_allow: i64;
+var stdio_open: i64;
 var blocked_bits: u64;
 var proc_bad: bool;
 extern fn proc_copy(dest: u8&, src: const u8&);
@@ -162,24 +166,57 @@ fn select_vm(buf: const u8[:], s: const u8[:]) {
     }
 }
 
-// No dup in this ABI. An inherited description keeps its fd number. Its
-// membership bitmap is kept in each saved row, including the running row.
-// With one CPU the other rows are suspended for the whole operation.
-fn share_file(p: u8[:], fd: i64, add: i64, close: bool) {
-    let row = FILE_AT+24*fd;
-    let index = who*STRIDE+row+18;
-    var mask = elf16(p,index);
-    if add >= 0 { mask |= (1 << who) | (1 << add); }
-    if mask == 0 { return; }
-    if close {
-        mask &= ~(1 << who);
-        short_store(p,index,0);
-    }
+// The last 64 bytes of each slot are live even before the first fork.
+// A nonzero key identifies one open description across fork and fcntl.
+// Never derive a key from an fd or PID that could be closed and reused.
+let KEY_AT = STRIDE-2*FD_CAP;
+fn cursor_key(p: u8[:], fd: i64) -> i64 {
+    let index = who*STRIDE+KEY_AT+2*fd;
+    let old = elf16(p,index);
+    if old != 0 { return old; }
+    var used: u8[TASKS*FD_CAP+1] = [0;TASKS*FD_CAP+1];
     for i in TASKS {
-        if (mask & (1 << i)) == 0 { continue; }
-        let at = i*STRIDE+row;
-        short_store(p,at+18,mask);
-        if !close && i != who { put64(p,at+8,handles[fd].pos as u64); }
+        if i != who && p[i*STRIDE] != RUN && p[i*STRIDE] != WAIT { continue; }
+        for j in FD_CAP { used[elf16(p,i*STRIDE+KEY_AT+2*j)] = 1; }
+    }
+    // The source itself has no key, so at least one is available.
+    var key = 1;
+    while used[key] != 0 { key += 1; }
+    short_store(p,index,key);
+    return key;
+}
+
+fn duplicate_file(p: u8[:], fd: i64, minimum: u64, cloexec: bool) -> i64 {
+    if minimum >= fd_ceiling as u64 { return -22; }
+    for j in fd_ceiling {
+        if j < 3 || j < minimum as i64 || handles[j].node != 0 || handles[j].pos != 0 { continue; }
+        let key = cursor_key(p,fd);
+        short_store(p,who*STRIDE+KEY_AT+2*j,key);
+        handles[j] = handles[fd];
+        handles[j].cloexec = cloexec;
+        disk_flags[j] = disk_flags[fd];
+        return j;
+    }
+    return -24;
+}
+
+fn share_file(p: u8[:], fd: i64, add: i64, close: bool) {
+    let index = who*STRIDE+KEY_AT+2*fd;
+    if close { short_store(p,index,0); return; }
+    if add >= 0 {
+        let tag = cursor_key(p,fd);
+        short_store(p,add*STRIDE+KEY_AT+2*fd,tag);
+        return;
+    }
+    let key = elf16(p,index);
+    if key == 0 { return; }
+    for i in TASKS {
+        if i != who && p[i*STRIDE] != RUN && p[i*STRIDE] != WAIT { continue; }
+        for j in FD_CAP {
+            if elf16(p,i*STRIDE+KEY_AT+2*j) != key { continue; }
+            if !close && i != who { put64(p,i*STRIDE+FILE_AT+24*j+8,handles[fd].pos as u64); }
+            else { handles[j].pos = handles[fd].pos; }
+        }
     }
 }
 
@@ -196,6 +233,9 @@ fn foreign_nodes(p: const u8[:]) -> i64 {
 }
 
 fn save_task(s: u8[:], frame: const u64[:]) {
+    s[5] = task_allow as u8;
+    s[6] = stdio_open as u8;
+    s[7] = if win_image { 1 } else { 0 };
     put64(s,16,nframes as u64);
     put64(s,24,first_leaf as u64);
     put64(s,32,heap_base as u64);
@@ -234,6 +274,9 @@ fn save_task(s: u8[:], frame: const u64[:]) {
 }
 
 fn restore_task(s: const u8[:], frame: u64[:]) {
+    task_allow = s[5];
+    stdio_open = s[6];
+    win_image = s[7] != 0;
     pie = s[96] != 0;
     page_cap = elf64(s,112) as i64;
     tick_cap = elf64(s,120);
@@ -367,8 +410,39 @@ fn wait_child(buf: u8[:], p: u8[:], pid: u64, status: u64, options: u64) -> i64 
     return 0;
 }
 
+// A timed sleeper retains its resources and is still a live peer. Unlike
+// wait4, a timer never consumes a child status. Only rotate selects a PID.
+extern fn pit_idle_until(at: u64);
+var wake_tick: u64[TASKS];
+var sleep_charge: u64;
+
+fn sleep_request(buf: const u8[:], clock: u64, flags: u64, addr: u64) -> i64 {
+    if clock > 1 || flags != 0 { return -22; }
+    if !user_span(buf,addr,16,false) { return -14; }
+    var ts: u8[16] = [0;16];
+    for j in 16 { ts[j] = buf[copy_source(buf,(addr as i64)+j)]; }
+    let seconds = elf64(ts,0);
+    let nanos = elf64(ts,8);
+    if (seconds as i64) < 0 || nanos >= 1000000000 { return -22; }
+    if seconds == 0 && nanos == 0 { return 0; }
+    // Budget the whole family, including the partial first PIT interval.
+    // Neither exec nor fork grants more time. Bound before multiplication.
+    let max_seconds = if console_boot { 60 as u64 } else { 1 as u64 };
+    if seconds > max_seconds { return -11; }
+    let ticks = seconds*100 + (nanos+9999999)/10000000 + 1;
+    if ticks+sleep_charge > max_seconds*100+1 { return -11; }
+    let now = pit_count();
+    if ticks >= ~now { return -75; }
+    sleep_charge += ticks;
+    wake_tick[who] = now+ticks;
+    return 0;
+}
+
 fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
-    if !family { return 0; }
+    if !family {
+        if wake_tick[who] != 0 { pit_idle_until(wake_tick[who]); wake_tick[who] = 0; }
+        return 0;
+    }
     let here = who*STRIDE;
     if p[here] == RUN || p[here] == WAIT { save_task(p[here..here+STRIDE],frame); }
     // A waiting parent can have resumed between forks. Start the children
@@ -384,10 +458,19 @@ fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
             }
         }
     }
+    var earliest = ~0 as u64;
+    for j in TASKS {
+        let id = (next+j)%TASKS;
+        if p[id*STRIDE] == RUN && wake_tick[id] < earliest { earliest = wake_tick[id]; }
+    }
+    if earliest == ~0 { return terminate_fault(13,0); }
+    if earliest != 0 { pit_idle_until(earliest); }
+    let now = pit_count();
     for j in TASKS {
         let id = (next+j)%TASKS;
         let at = id*STRIDE;
-        if p[at] != RUN { continue; }
+        if p[at] != RUN || wake_tick[id] > now { continue; }
+        wake_tick[id] = 0;
         who = id;
         select_vm(buf,p[at..at+STRIDE]);
         restore_task(p[at..at+STRIDE],frame);
@@ -405,6 +488,7 @@ fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
 }
 
 fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) -> u32 {
+    wake_tick[who] = 0;
     net_release(p);
     for fd in FD_CAP { share_file(p,fd,-1,true); }
     let at = who*STRIDE;
@@ -445,8 +529,14 @@ fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) ->
 }
 
 fn proc_finish(buf: u8[:], states: u8[:], p: u8[:]) -> bool {
+    for j in TASKS { wake_tick[j] = 0; }
+    sleep_charge = 0;
     blocked_bits = 0;
-    if !family { for i in 2*STRIDE { p[(TASKS+1)*STRIDE+i] = 0; } return true; }
+    if !family {
+        for i in 2*FD_CAP { p[KEY_AT+i] = 0; }
+        for i in 2*STRIDE { p[(TASKS+1)*STRIDE+i] = 0; }
+        return true;
+    }
     // If the family budget expires in a child, reap the suspended parent too.
     for i in TASKS {
         if i == who { continue; }
@@ -530,6 +620,8 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     let s = p[who*STRIDE..(who+1)*STRIDE];
     save_task(s,frame);
     let headroom = available_pages(p)-private_pages();
+    // Every failure below restores the original ABI as well as the mapping.
+    win_image = frame[14] == EXEC_WIN;
     let reason = if file.len > MAX_FILE { 33 } else { prepare_image(file,buf) };
     var seeds: u64[2] = [0; 2];
     var layout: u8[2] = [0;2];
@@ -543,10 +635,12 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     }
     let next = count_tables();
     if !plan_layout(layout) {
+        clear_pair(seeds[0]);
         restore_task(s,frame);
         return -11;
     }
     if nframes > INITIAL_FRAMES || nframes > page_cap || nframes > headroom {
+        clear_pair(seeds[0]);
         restore_task(s,frame);
         return -12;
     }
@@ -555,6 +649,7 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     for i in nframes {
         set_pfn(i,(take_page(states)/PAGE) as u32);
         if physical(i) == 0 {
+            clear_pair(seeds[0]);
             for j in i { if !give_page(states,physical(j)) { proc_bad = true; } }
             restore_task(s,frame);
             return -12;
@@ -572,20 +667,23 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
         if offset != 0 { put64(data,at,STACK_END-PAGE+offset); }
     }
     construct(file,buf,next,launch,seeds);
-    let stack = buf[(nframes-1)*PAGE..nframes*PAGE];
-    // startup recorded the vector position after the variable boot argv.
-    let source = startup_aux;
-    let aux_size = if pie { 272 } else { 240 };
-    for i in aux_size { data[aux+i] = stack[source+i]; }
-    for i in 3072 { stack[i] = data[i]; }
-    for i in 256 { stack[3072+i] = 0; }
-    for i in n.width { stack[3072+i] = storage_ro[n.label+i]; }
-    put64(stack,aux+216,STACK_END-1024);
+    clear_pair(seeds[0]);
+    if !win_image {
+        let stack = buf[(nframes-1)*PAGE..nframes*PAGE];
+        // Only ELF has a startup vector. Leave the PE stack zeroed.
+        let source = startup_aux;
+        let aux_size = if pie { 272 } else { 240 };
+        for i in aux_size { data[aux+i] = stack[source+i]; }
+        for i in 3072 { stack[i] = data[i]; }
+        for i in 256 { stack[3072+i] = 0; }
+        for i in n.width { stack[3072+i] = storage_ro[n.label+i]; }
+        put64(stack,aux+216,STACK_END-1024);
+    }
     for i in 22 { frame[i] = 0; }
     frame[17] = launch[1];
     frame[18] = 0x23;
     frame[19] = 0x202;
-    frame[20] = STACK_END-PAGE;
+    frame[20] = if win_image { launch[2] } else { STACK_END-PAGE };
     frame[21] = 0x1b;
     first_leaf = next;
     clear_tid = 0;
