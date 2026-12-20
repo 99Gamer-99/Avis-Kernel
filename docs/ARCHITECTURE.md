@@ -4,6 +4,11 @@ Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlana
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 
+[Metin konsolunun mimarisi](CONSOLE.md) süreç izinlerini, komut başına
+zaman hesabını ve standart tanıtıcıları açıklar. Aynı belgede sabit tabanlı
+PE32+ profili ve yalnız açılış sayımı için ikinci işlemci kullanan ayrı
+imaj anlatılır. Zamanlayıcı tek işlemcilidir.
+
 Aşama 1 tek işlemcide üç ayrı görev çifti kullanır. İki Goose görevi sırayı
 gönüllü devreder. İki çekirdek döngüsünü zamanlayıcı keser. Son çift sekiz kez
 yeniden kurulur ve ayrı adres alanlarında kullanıcı yetkisiyle (Ring 3) çalışır.
@@ -117,7 +122,7 @@ alır ve RAX üzerinden seçilen bağlamın RSP’sini verir. Test girişleri ya
 | `.Lvec0…255`, `.Lcommon`, `irq_resume` | İşlemci çerçevesi, varsa hata kodu | Seçilen bağlamda `iretq` | Hedefin 15 genel yazmacı ve işlemci çerçevesi | Donanım 16’ya hizalar, ortak girişte toplam 176 bayt | DF temizlenir, IRQ0 sayılır ve PIC’e bildirilir. Beklenmeyen çekirdek hatası durdurur |
 | `avis_irq` (Goose) | RDI çerçeve, RSI 22, RDX çerçeve adresi, RCX sayaç, R8 CR2 | RAX hedef adresi, 0 ölümcül hata | Kalıcı | Normal | Olayı işler ve hangi yığından dönüleceğini seçer |
 | `preempt_probe` | Yok | EAX 0, hatada durur | Kalıcı | Normal | IF kapalı, bekleyen isteği tüketir, INT 48 ile geçişi başlatır |
-| `hold_ticks` | Yok | RAX toplam kesme sayısı | Kalıcı | Normal | Etkin Goose çağrısında iki IRQ bekler ve IF kapalı döner |
+| `hold_ticks` | Yok | RAX toplam kesme sayısı | Kalıcı ve RCX | Normal | Etkin Goose çağrısında iki IRQ bekler ve IF kapalı döner |
 | `seed_irq` | RDI yuva 0 veya 1 | RAX ilk çerçeve | Kalıcı | Normal | BSS’de sıfırla başlayan 8 KiB yığını, korumayı ve ilk dönüşü hazırlar |
 | `record_frame` | RDI 0…5, RSI adres, RDX 22 | Yok | Kalıcı | Normal | Kesme kaydını `irq_history` içine kopyalar |
 | `irq_thread` | R15 görev etiketi, R12 ve R13 sıfır | Çağrıya dönmez | Durumunu kesme yolu saklar | İlk RSP 16’ya hizalı | İki sayacı artırır, tutarsızlıkta veya sınırda durur |
@@ -206,7 +211,10 @@ maskelemektir. PIT saymaya devam eder.
    assembly sıfır ekler. Böylece `avis_irq` her seferinde 22 sözcük görür.
 2. Kapı IF’yi kapatır. Ortak yol DF’yi temizler ve genel yazmaçları saklar.
    IRQ0 sayacı üst sınırdaysa durur. Aksi halde sayacı artırıp PIC’e
-   alındı bildirimi gönderir. Kesme kabul eden Goose çağrıları
+   kesmenin bittiğini bildirir. Yalnız çekirdek kodundaki `hold_wake`
+   dönüşünde, `hold_ticks` bu bildirimi `cli` sonrasına bırakır. Böylece
+   `iretq` ile `cli` arasında ikinci bir IRQ0 aynı bekleyişi kesemez.
+   Kesme kabul eden Goose çağrıları
    `goose_active` bayrağını çağrı boyunca tutar.
    Etkin çağrıda IRQ0 yalnızca bekleme bitini de kurup aynı bağlama döner.
    Eşzamanlı bir çekirdek hatasında iç içe çağrı yapılmadan durulur.
@@ -458,9 +466,12 @@ izniyle denetlenir. Aşağıdaki davranışlar bu tek süreç profiliyle sınır
 | 12 `brk` | Son yükün bitiminden sonraki ilk hizalı adres tabandır. Sıfır, sınır dışı veya ayırma hatasında eski son döner. En çok 64 sayfa (gözlenen 34’ün üst ikinin kuvveti), başlık alanına girmez. Yeni sayfalar sıfır ve NX. Küçülmede tam sayfalar kaldırılıp silinir ve ikinci iade reddedilir. Koruma ilk eşlenmemiş sayfada başlar |
 | 158 `arch_prctl` | SET_FS için kullanıcı aralığı ve eşleme şarttır. GET_FS sekiz bayt yazar. Diğer kodlar EINVAL |
 | 218 `set_tid_address` | Yazılabilir dört bayt, tek görev kimliği 1 |
-| 267 `readlinkat` | AT_FDCWD ve `/proc/self/exe` için hedefi denetler, procfs bulunmadığından ENOENT döner. Başka yol da bulunmaz |
+| 35 `nanosleep`, 230 `clock_nanosleep` | Göreli bekleme. Saat kimliği 0 veya 1, bayrak 0. En küçük adım 10 ms. Aile bütçesi tükenirse EAGAIN |
+| 72 `fcntl` | AVFS'de F_GETFD, F_SETFD, F_GETFL, F_DUPFD ve F_DUPFD_CLOEXEC. Standart akışlarda yalnız iki sorgu desteklenir |
+| 89 `readlink`, 267 `readlinkat` | AVFS'de son bağlantının içeriğini sonlandırıcı eklemeden verir. `/proc/self/exe` için procfs yoktur |
+| 204 `sched_getaffinity` | Çağıran görev için sekiz baytlık CPU 0 maskesi döner. Diğer görevler desteklenmez |
 | 273 `set_robust_list` | 24 bayt okunabilir başlık kaydı. TID ve liste adresleri çıkışta unutulur. Futex işlemi yok |
-| 302 `prlimit64` | PID 0 veya 1, değişiklik yok. STACK=65536, NOFILE=3. İki sınır aynı, yazılabilir 16 bayt gerekir |
+| 302 `prlimit64` | PID 0 veya 1, değişiklik yok. STACK dinamik konsol uygulamasında 327680, diğerlerinde 65536. NOFILE değeri dosya sistemi varsa veya tavan düşürülmüşse `fd_ceiling`, aksi halde 3. İki sınır aynı, yazılabilir 16 bayt gerekir |
 | 318 `getrandom` | 0..16 bayt, bayrak 0 veya 1. RDRAND hatasında kullanıcı tamponuna yazmadan EAGAIN, geçersiz uzunluk veya bayrakta EINVAL, yazılamayan alanda EFAULT |
 | 334 `rseq` ve 16 `ioctl` | ENOSYS, glibc çalışmaya devam eder |
 
@@ -624,7 +635,10 @@ Aynı işlemci üzerindeki süreçler ayrı kullanıcı kökleri kullanır. Bir 
 sonucu, kullanıcı FS tabanı, maske ve sayaçlar ilk 128 bayttadır. 128'de
 22 sözcüklük kesme çerçevesi, 304'te 512 bayt FP, 816'da 32 tanıtıcı,
 1584'te sayfa tablosu indisleri ve 2096'da 4190 çerçeve adresi başlar.
-35.840'tan sonra özel eşlemelerin grup bilgileri tutulur. Ek üç yuva
+35.840'tan sonra özel eşlemelerin grup bilgileri tutulur. Yuvanın son 64
+baytındaki anahtarlar `fork` ve `fcntl` ile çoğaltılan tanıtıcılarda ortak
+dosya konumunu izler. Haklar ve çalıştırmada kapanma bayrağı ayrı kalır.
+Yeniden açılan dosya yeni bir konumla başlar. Ek üç yuva
 ve bir AD02 kopyasının sığdığı süreç deposu 19 × 36.864 + 289 × 512
 yani 848.384 bayttır. Alan açılışta BSS içinde tutulmaz. Her uygulama
 ailesi için RAM’den 208 sayfa ayrılır, son çıkışta silinir ve iade edilir. Bu düzen sayfa
@@ -765,7 +779,25 @@ korur. Girişte RSP mod 16 değeri 8'dir. Yön bayrağı temizdir.
 `avis-run disk` ilk önyüklemede, `avis-run disk read` ikinci önyüklemede
 kullanılır. [AD01](../src/disk.goose) tek bir sayfaya sığar. ATA PIO
 birincil master için LBA 0–7 seçer. Aygıt kesmesi nIEN ile kapalıdır.
-Her bekleme 500.000 sorgu ile sınırlıdır. Yazma sonrası FLUSH gönderilir.
+Hazır yanıt hemen işlenir. Aygıt meşgulse veya beklenen duruma henüz
+gelmemişse [ATA sürücüsü](../arch/x86_64/ata.S) ilk başarısız okumada,
+sonra 256 sorguda bir [PIT kanal 0](../arch/x86_64/interrupts.S) değerini
+[iki baytı birlikte sabitleyerek](https://www.scs.stanford.edu/20wi-cs140/pintos/specs/8254.pdf#page=7)
+okur. Sayacın dördüncü kez yeniden yüklendiği görülünce o bekleme EIO verir.
+100 Hz ayarında örnek kaçırılmazsa bu yaklaşık 30–40 ms sürer. Kesme
+teslimi gerekmez. Sayaç durduğunda da 8.388.608 sonuçsuz durum sorgusu
+beklemeyi sonlandırır. 578 sektörden büyük birimlerde, IDENTIFY yanıtı
+16 sektörlük aktarımın zaten etkin olduğunu gösteriyorsa ve istek tam
+16 sektörün katıysa [ATA sürücüsü](../arch/x86_64/ata.S) her hazır
+sinyalinde 8 KiB aktarır. Her 8 KiB grubu bir sorgu bütçesi alır.
+Diğer isteklerde veri aktarımında bu bütçe en çok sekiz sektör
+(4 KiB) arasında paylaşılır. Örneğin dokuz sektörün ilkinden sonra kalan
+sekiz için bütçe yenilenir. Son veri durumunu beklerken son grubun kalan
+bütçesi kullanılır. Sürücü seçimi ve FLUSH ayrı bütçe alır. Bu sınır tüm
+isteğin süresi için garanti vermez. Meşgul biti temizken ERR
+ve DF hataları doğrudan iletilir. Yazma sonrası FLUSH gönderilir.
+Zaman aşımında komut tekrarlanmaz. EIO, hiçbir baytın yazılmadığını
+garanti etmez.
 Seçenek yalnız deneme imajında kullanılmalıdır. İmzaya bakarak gerçek
 donanım ile deneme aygıtı ayırt edilemez.
 
@@ -938,7 +970,12 @@ dinleme, SACK, DNS, DHCP, IPv6 ve genel internet desteği yoktur.
 
 `avis-run fs` veya `avis-run dyn` ile ilk modül 4 MiB'ye kadar AVFS, sıradakiler en çok
 16 MiB'lik programlardır. Dinamik yorumlayıcılı PIE için eski
-256 sayfa ve yer değiştirme sınırları ayrıca geçerlidir. Modüller doğrulanmış ve birbiriyle çakışmayan
+256 sayfa ve yer değiştirme sınırları ayrıca geçerlidir. Yalnız konsolun
+ana dinamik programında tamamı sıfır dolu, yazılabilir ve yürütülemeyen
+en çok 256 ek sayfa ayrılabilir. Tek bir dosya baytı taşıyan sayfa bile
+normal sınıra dahildir. Yorumlayıcı bu ek hakkı kullanamaz. Dinamik
+konsol yığını 80 sayfadır. Süreç ve aile kotaları değişmez.
+Modüller doğrulanmış ve birbiriyle çakışmayan
 RAM'de 40 MiB altında kalır. Ana kökteki geçici modül alanı 288–306 MiB,
 dosya alanı 306–310 MiB'dir. İkisi de salt okunur ve yürütülemez.
 [Yükleyici](../src/loader.goose) ana PIE için [0x400000, 0x8400000),

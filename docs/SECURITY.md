@@ -20,7 +20,7 @@ Kanıtlar [statik](../tests/libc.py), [PIE](../tests/dynamic.py) ve alttaki sın
 | 10 | Çalıştırılamayan veri ve yığın | 1 | uygulandı | [Veri ve yığın NX bozması](../tests/test_boot.py) · [Testler](TESTING.md) |
 | 11 | Çekirdek belleğinin korunması | 1 | uygulandı | [Çekirdek yazma denemeleri ve CR0.WP](../tests/security.py) · [Testler](TESTING.md) |
 | 12 | Koruma sayfaları | 1 | uygulandı | [İki sınır ve acil yığın](../tests/security.py) · [Testler](TESTING.md) |
-| 13 | Sistem genelinde adres rastgeleleştirme | 3-6 | uygulandı | `build/avis-aslr` için [çekirdek](../arch/x86_64/relocate.S), [taşıma tablosu](../arch/x86_64/relocate.py), [yığın ve mmap](../tests/progs/slides.c), [QEMU doğrulaması](../tests/slides.py), [PIE ve yorumlayıcı](../tests/dynamic.py). Statik tanı profilinde üç taban sabit. |
+| 13 | Sistem genelinde adres rastgeleleştirme | 3-6 | uygulandı | `build/avis-aslr` için [çekirdek](../arch/x86_64/relocate.S), [taşıma tablosu](../arch/x86_64/relocate.py), [yığın ve mmap](../tests/progs/slides.c), [QEMU doğrulaması](../tests/slides.py), [PIE ve yorumlayıcı](../tests/dynamic.py). Tanı ve ISO imajlarında çekirdek tabanı sabittir. |
 | 14 | Adres sızıntılarının önlenmesi | 1-2 | kısmen | [COM1 izin listesi](../tests/boot.py) · [Testler](TESTING.md) |
 | 15 | Belleğin temizlenmesi | 1 | uygulandı | [Desen, iade ve sıfırlama](../arch/x86_64/spaces.S) · [Testler](TESTING.md) |
 | 16 | Güvenli ayırma ve serbest bırakma | 1 | uygulandı | [Hatalı iade, tükenme, yeniden kullanım](../src/pages.goose) · [Testler](TESTING.md) |
@@ -30,7 +30,7 @@ Kanıtlar [statik](../tests/libc.py), [PIE](../tests/dynamic.py) ve alttaki sın
 | 20 | Kullanıcı belleğine güvenli erişim | 2 | kısmen | [Sayfa denetimi ve kopya](../src/syscall.goose) · [QEMU](../tests/apps.py) · [Statik glibc](../tests/libc.py) · [Bozma](../tests/test_apps.py) |
 | 21 | İşlem sırasında yetki denetimi | 3 | uygulandı | [Haklar](../src/files.goose) · [Tanıtıcı deneyi](../tests/rights.py) · [Konuk](../tests/progs/rights.c) · [AD01](../tests/disk.py) · [AVFS](../tests/fileio.py) |
 | 22 | Kimlik ve izin modeli | 3 | uygulandı | [Kimlik seçimi](../src/application.goose) · [Hesap deneyi](../tests/identity.py) · [Konuk](../tests/progs/identity.c) · [1000/1000 ve umask](../tests/disk.py) · [AVFS](../tests/fileio.py) |
-| 23 | Kaynak sınırları | 2 | kısmen | [Sayfa ve zaman bütçesi](../src/loader.goose) · [Aile](../tests/resources.py) · [Konuk](../tests/progs/resources.c) · [QEMU](../tests/apps.py) · [Statik glibc](../tests/libc.py) · [Bozma](../tests/test_apps.py) |
+| 23 | Kaynak sınırları | 2 | uygulandı | [PID](../tests/quotas.py) · [Tanıtıcı ve AD01](../tests/rights.py) · [Sayfa ve zaman bütçesi](../src/loader.goose) · [Aile](../tests/resources.py) · [Konuk](../tests/progs/resources.c) · [QEMU](../tests/apps.py) · [Statik glibc](../tests/libc.py) · [Bozma](../tests/test_apps.py) |
 | 24 | Süreç kapanışında temizlik | 1-2 | kısmen | [Görev sonu ve ikinci iade](../src/spaces.goose) · [Testler](TESTING.md) |
 | 25 | Güvenli eşzamanlılık | 3 | yok | [Bekleyen aşama](ROADMAP.md) |
 | 26 | Hata yalıtımı | 1 | uygulandı | [Sekiz kullanıcı ihlali](../tests/boot.py) · [Testler](TESTING.md) |
@@ -66,6 +66,20 @@ Kanıtlar [statik](../tests/libc.py), [PIE](../tests/dynamic.py) ve alttaki sın
 sanal adresi farklı fiziksel sayfalarda kullanır. Buradaki süreç yalıtımı,
 bellek ve hata yalıtımıyla sınırlıdır. Yeni [süreç profili](../tests/processes.py) ayrı kökler ve 16 yuva kullanır. **Yok** satırlarının bağlantısı planı gösterir.
 **Kapsam dışı** satırları bugünkü tehdit modelinin dışındadır.
+
+### Konsol profiliyle sınırlı önlemler
+
+4, 7, 27, 31 ve 41 için [işlem sınıfları](../src/terminal.goose) ve
+[çocuk süreçte ret](../tests/progs/console-child.S) sınanır. Bunlar
+tüm programlara zorunlu bir yetki politikası veya ağ adresi filtresi sağlamaz.
+25 için [eşzamanlı sayım](../arch/x86_64/duo.S) yalnız açılışta yapılır.
+29 için [dar PE32+ doğrulaması](../src/windows.goose) dört yükleme reddini ve
+[40 ek biçim denemesini](../tests/pe_format.goose) kapsar. Genel PE
+yüklemesi desteklenmez. 44 için [çevrimdışı kurtarma](DISK_TOOLS.md#sistem-imajını-kurtarma)
+bozuk veriyi eler. Güncelleme imzası ve sürüm geri alma koruması yoktur.
+46 için geçici rastgelelik tamponları
+silinir. 47 için yalnız son 16 ret uçucu bellekte tutulur.
+[Doğrulama kapsamı](CONSOLE.md) dışındaki gereksinimler açıktır.
 
 **45. Rastgelelik** için tek işlemcili QEMU'da `-cpu qemu64,+rdrand,+smep,+smap`
 kullanıldı. [Üretim ve ret](../tests/entropy.py) deneyi ve `make test`
@@ -117,34 +131,42 @@ gerçek kullanıcı kipi yorumlayıcısını, özel RX eşlemelerini ve izin
 yükseltme reddini kapsar. Yerel kitaplıkların içeriğine güvenilir.
 İmza doğrulaması, sinyal teslimi ve iş parçacığı kapsam dışındadır.
 
+**23. Kaynak sınırları** tek işlemcili QEMU profilinde geçerlidir.
+Sırayla iki program çalıştırılabilir. Statik ELF başına 16 MiB, 4096 yük
+sayfası, 16 yığın ve en çok 64 heap sayfası, toplam 4190 çerçeve ve 100 zamanlayıcı
+kesmesi temel sınırdır. [Ek özel eşleme](../src/vma.goose) statik ve PIE süreçlerinde en çok
+4096 sayfadır. Dinamik AVFS en çok 4 MiB olabilir. Süre sınırı bir çağrıyı yarıda kesmez.
+Süreçler 32 tanıtıcı ve toplam 8 yerel soket kullanabilir.
+[Süreç kotaları](ARCHITECTURE.md#süreç-kotaları) özel sayfaları ve PIT
+süresini sınırlar. Sınırlar yalnız düşürülebilir. Boşluklar, yeniden eşleme
+ve başarısız yüklemeler [ayrıca sınanır](../tests/quotas.py).
+[Aile kotası](ARCHITECTURE.md#aile-kaynak-sınırları) bekleyen süreçlerin
+kullanımını ve program değişimi sırasındaki iki görüntüyü birlikte sayar.
+Paylaşılan çalışma alanı ve disk tamponları ayrı sınırlara tabidir.
+[Aile deneyi](../tests/resources.py) 25 senaryoyu ve 14 bozmayı kapsar.
+[Tanıtıcı testi](../tests/rights.py) ayrıca AD01'de gecikmiş yanıtı ve
+zaman aşımını sınar. 20 Aralık 2026 tarihli R3 denemesinde gerçek yazma
+ve zamanlayıcı deneyi geçti. Kısa sorgu sınırını sınayan `ata-short`
+beklenen 91 yerine 0 döndürdüğü için `rights-test` başarısız oldu.
+Sektör başına yenilenen sorgu bütçesi artık 4 KiB'a kadar ortak tutulur.
+[Duran sayaç deneyi](../tests/ata-window.S) sınırı ayrı denetler.
+Bu deney QEMU'daki yazma ve zaman aşımı testlerinin yerini almaz.
+Kesintide geri alma ve adil paylaşım bu maddenin kapsamı dışındadır.
+
 **Kısmen** satırlarının sınırları aşağıdadır.
 
 - 5 ve 38. Kısıtlı kapılar, kapalı kesmeler ve sabit PIC/PIT ile COM1
   sınandı. [PS/2 ve VGA](../tests/hardware.py) yalnız QEMU'da sınandı.
 - 14 ve 17. Seri çıktı, açılış bilgisi, sayfa aralıkları, boyut ve sayaç
-  denetimleri var. Programın kendi verisi COM1’e ham baytlar olarak gider.
+  denetimleri var. Olağan çalıştırmada programın verisi COM1’e ham baytlar
+  olarak gider. [Metin konsolunda](CONSOLE.md) yazdırılabilir ASCII ve
+  satır sonu dışındaki her çıkış baytı soru işaretine çevrilir.
   Çekirdek hata mesajı olay ve neden kodu içerir. Ham adres ve yazmaçlar test makinesinde kalır.
 - 19 ve 20. [Çağrı deneyleri](../tests/progs/libc-contract.S) yanlış adresi, tanıtıcıyı,
   izin genişletmeyi ve sayfa sınırını sınar. İki yönde de sayfa sahipliği ve
   izinler denetlenir. [AVFS](../tests/fileio.py), [VMA](../tests/vm.py),
   [AD01](../tests/disk.py) ve [yerel soketler](../tests/network.py)
   ayrı profillerdir. Çağrı sırasında başka bir süreç çalışmaz.
-- 23. İki sıralı çalıştırma, statik ELF başına 16 MiB, 4096 yük
-  sayfası, 16 yığın ve en çok 64 heap sayfası, toplam 4190 çerçeve ve 100 zamanlayıcı
-  kesmesi temel sınırdır. [Ek özel eşleme](../src/vma.goose) statik ve PIE süreçlerinde en çok
-  4096 sayfadır. Dinamik AVFS en çok 4 MiB olabilir. Süre sınırı bir çağrıyı yarıda kesmez.
-  Süreçler 32 tanıtıcı ve toplam 8 yerel soket kullanabilir.
-  [Süreç kotaları](ARCHITECTURE.md#süreç-kotaları) özel sayfaları ve PIT
-  süresini sınırlar. Sınırlar yalnız düşürülebilir. Boşluklar, yeniden eşleme
-  ve başarısız yüklemeler [ayrıca sınanır](../tests/quotas.py).
-  [Aile kotası](ARCHITECTURE.md#aile-kaynak-sınırları) bekleyen süreçlerin
-  kullanımını ve program değişimi sırasındaki iki görüntüyü birlikte sayar.
-  Paylaşılan çalışma alanı ve disk tamponları ayrı sınırlara tabidir.
-  Aile sınırlarının 25 senaryosu ve 14 bozması geçti. Üç turda tam
-  doğrulama sağlanamadı. Son turda [tanıtıcı deneyinde](../tests/progs/rights.c)
-  geri yüklenen çekirdekte AD01 dosyasına tek bayt yazma EIO verdi
-  (çıkış 91). Önceki turda AD02 üzerinde `last` açılamadı. Hataların
-  ortak nedeni belirlenmedi. Bu yüzden madde kısmen kaldı.
 - 24. Yerleşik görevlerin yanı sıra [uygulama çerçeveleri](../src/application.goose)
   ve dönüş yığınları temizlenir. AVFS tanıtıcıları çıkışta silinir. [Aile temizliği](../tests/processes.py) kaydedilmiş bağlamları da siler.
 - 28. Okunabilir ve çakışmayan x86-64 `ET_EXEC` ile sınırlı `ET_DYN` bölümleri.

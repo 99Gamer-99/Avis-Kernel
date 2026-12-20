@@ -5,6 +5,68 @@ dosyalar içindir. Önce imajı kullanan QEMU'yu kapatın. Kaynakla aynı anda
 başka bir işlem yazarsa tutarlı bir anlık görüntü garantisi yoktur.
 Komutları depo kökünde çalıştırın.
 
+## Sistem imajını kurtarma
+
+16 MiB boyutundaki [Avis sistem imajında](CONSOLE.md#kalıcı-oturum) ilk
+1 MiB'da açılış kodu bulunur. Bu nedenle ham AD03 komutlarını doğrudan bu
+dosya üzerinde çalıştırmayın. QEMU'yu kapatın. Çalışma dosyasını saklayın
+ve çıktı için henüz var olmayan bir ad kullanın.
+
+```sh
+AVIS_FROM=avis-calisma.img AVIS_TO=avis-kurtarilan.img make system-recover
+```
+
+[Goose aracı](../tools/rescue.goose) iki kopyanın boyutunu, üstveri ve dosya
+sağlama toplamlarını, adları, izinleri, üst dizinleri ve veri sınırlarını
+denetler. Geçerli kopyalardan en yenisini seçer. Yeni derlemenin açılış
+bölümünü kullanır ve seçilen veriyi iki kopyaya da yazar. Dosyayı yeniden
+okuyup karşılaştırır. Mevcut bir hedefin üzerine yazmaz. İki kopya da
+bozuksa veya aynı sürümdeki iki geçerli kopyanın içerikleri farklıysa
+çıktı oluşturmaz. Kaynak ve hedef sıradan dosyalar olmalıdır.
+
+Son yazma bozuksa önceki sürümdeki dosyalar geri gelebilir. Programlar
+kaynakta kayıtlı izinleriyle korunur. Sağlama toplamı kaynağın güvenilir
+olduğunu kanıtlamaz. Açılış denemesini yalnız kendi QEMU imajınızda yapın.
+
+## Dosya aktarımı
+
+QEMU kapalıyken kendi 16 MiB sistem imajınızdan bir dosya alabilir veya
+yeni bir imaj kopyasına dosya ekleyebilirsiniz. İşlemler [Goose aracıyla](../tools/rescue.goose)
+yapılır. Kaynak imaja yazılmaz. Her seferinde henüz var olmayan bir hedef seçin.
+İmajı veya çalışma klasörünü işlem sırasında başka bir program değiştirmemelidir.
+
+Aşağıdaki örnek sistem imajına aynı derlemedeki küçük bir ELF dosyasını
+ekler. Ardından programı geri alıp iki dosyayı bayt bayt karşılaştırır.
+
+```sh
+make system-image &&
+AVIS_FROM=build/avis-system.img AVIS_FILE=build/hello-static \
+  AVIS_PATH=/ornek AVIS_TO=yeni.img make system-put &&
+AVIS_FROM=yeni.img AVIS_PATH=/ornek AVIS_TO=ornek.elf make system-get &&
+cmp build/hello-static ornek.elf
+```
+
+[Konsol açılışındaki](CONSOLE.md#kalıcı-oturum) QEMU komutunda
+`file=avis-calisma.img` yerine `file=yeni.img` kullanın. Yeni dosya yalnız
+sahibinin okuyup yazabildiği `600` izniyle eklenir. Güvendiğiniz bu örneğe
+`chmod 700 /ornek` ile çalıştırma izni verin. `run /ornek 42` komutu
+`Merhaba` yazıp 42 döndürür. Aktarım, programın uyumlu olduğunu göstermez.
+
+- `AVIS_FROM` kaynak imajdır. `AVIS_TO` eklemede yeni imaj, geri almada
+  yeni bir normal dosyadır. `AVIS_FILE` yalnız eklemede kullanılır.
+  Mevcut hedefler, aygıt dosyaları ve son bileşeni simgesel bağlantı olan
+  kaynaklar reddedilir. Hedef klasör sabit bağlantıyı desteklemelidir.
+- `AVIS_PATH` imajdaki tam dosya yoludur. En fazla 127 bayt ve her ad
+  en fazla 48 bayttır. Adlarda ASCII harf, rakam, nokta, alt çizgi ve
+  kısa çizgi kullanılabilir. Boş adlar, `.`, `..` ve simgesel bağlantılar
+  izlenmez. Üst dizin önceden oluşturulmuş olmalıdır. Kayıt sınırı 32'dir.
+- Okuma, kurtarmadaki gibi en yeni sağlam kopyadan yapılır. Aktarma
+  imajın sahibine bütün normal dosyaları okuma imkânı verir. Konuk
+  işletim sisteminde oturum açılmaz. Yeni imaja yerel derlemenin açılış
+  bölümü ve güncellenmiş verinin iki kopyası yazılır. Eski imajı saklayın.
+
+## Ham AD01, AD02 ve AD03 dosyaları
+
 ```sh
 python3 -B tools/avis_disk.py status build/eski.img
 python3 -B tools/avis_disk.py convert build/eski.img build/yeni.img --sectors 16384

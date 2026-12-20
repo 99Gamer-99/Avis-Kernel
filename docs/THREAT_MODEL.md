@@ -12,6 +12,13 @@ güvenilmez veri olarak ele alınır. Linux üzerinde yerel derlenmiş referansl
 kullanılır. Linux testleri çekirdek altında çalışan konuklara ana makinenin
 dosya sistemini açmaz.
 
+[Etkileşimli profilde](CONSOLE.md) kabuğu ve seri bağlantıyı yöneten
+kişiye güvenilir. Kabuğun başlattığı programlar güvenilmeyen Ring 3
+kodudur. Giriş, dosya değiştirme, yeni çocuk ve ağ hakları düşürülür.
+Ekran çıktısı güvenilmez kalır. Konsola parola veya gizli veri yazmayın.
+PE32+ örneğinde yalnız çıkış ve doğrulanan konsol yazması açıktır.
+İki işlemcili deney kullanıcı süreçleri başlamadan sona erer.
+
 Modülün fiziksel aralığı RAM haritasıyla ve ayrıcalıklı pencerenin sınırıyla
 karşılaştırılır. Kullanıcıdan gelen adresler sayfa sayfa çevrilir.
 [İşlemci denetimleri](../tests/protection.py) çekirdeğin kullanıcı kodunu

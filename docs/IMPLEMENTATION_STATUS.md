@@ -1,5 +1,21 @@
 # Uygulama durumu
 
+## 21 Aralık 2026 · Sistem diski ve program uyumu
+
+[Kalıcı oturum](CONSOLE.md#kalıcı-oturum) ve [çevrimdışı kurtarma](DISK_TOOLS.md#sistem-imajını-kurtarma)
+16 MiB QEMU imajı içindir. İki yeni hedefle birlikte 32 hedef vardır.
+[Komut karşılaştırması](../tests/tools_text.goose) 18 programın 21 kullanımını
+sınar. Uygulama zamanlaması tek işlemcidedir. Fiziksel donanım, genel
+Windows ve AppImage desteği ile [açık güvenlik maddeleri](SECURITY.md)
+tamamlanmış sayılmaz.
+
+## 20 Aralık 2026 · Metin konsolu
+
+[Konsol deneyleri](CONSOLE.md) ayrı bir canlı ISO, AD03 oturumu, salt
+okunur Linux araçları, sabit tabanlı bir PE32+ programı ve iki işlemciyle
+açılış sayımını kapsar. Bu aşamada [30 hedef](TESTING.md) vardı.
+Aşağıdaki eski ölçümler kendi tarihlerindeki imajlara aittir.
+
 ## 18 Aralık 2026 · Büyük programlar, disk araçları ve süreç kotaları
 
 Aşağıdaki sonuçlar yerel x86-64 QEMU örneklerine aittir.

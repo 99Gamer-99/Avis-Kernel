@@ -13,6 +13,10 @@ aynı uygulama sürümlerini yeniden sınayın.
 
 | Uygulama | Sürüm | Grup | Durum | Eksik işlev | Kanıt |
 | --- | --- | --- | --- | --- | --- |
+| avis-sh | 1 | konsol | çalışıyor | Sabit kök, satır başına 255 ASCII karakter | [ISO, AVFS ve AD03](CONSOLE.md) |
+| echo, uname, pwd, printf, basename, dirname, true, false, id, cat | GNU coreutils 9.12 | dinamik ELF | kısmen | Yalnız listelenen argümanlar ve dosyalar | [Çıktı ve çıkış kodları](../tests/console.mk) |
+| whoami, id, uname, wc, cat, head, tail, od, stat, test, sort, readlink, realpath, du, cut, nproc, sleep, echo | GNU coreutils 9.12 | dinamik ELF | kısmen | Salt okunur deneme dosyaları, yapay hesap, CPU 0 ve göreli bekleme | [21 komut](../tests/tools_text.goose) |
+| merhaba.exe | 1 | PE32+ | çalışıyor | Sabit taban ve üç içe aktarım | [Program](../tests/progs/console-win.S) · [Sınırlar](CONSOLE.md) |
 | hello-static | 1 | konsol | çalışıyor | Bu örnekte yok | [Linux ve Avis karşılaştırması](../tests/apps.py) · [Sürüm ve iki koşu](TESTING.md) |
 | hello-libc | 1 | konsol | çalışıyor | Bu örnekte yok. `rseq` ve `ioctl` için ENOSYS, `/proc/self/exe` için ENOENT ile devam eder | [İki sistem ve iki yükleme](../tests/libc.py) · [Derleme](TESTING.md) |
 

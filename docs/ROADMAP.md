@@ -107,17 +107,24 @@ her paket için ölçülen sonucu verir.
 | --- | --- | --- |
 | 3 · Geniş Linux uyumu | Paket 1–6. Dosya okuma, 16 MiB özel eşleme, diskten statik execve, iki eşzamanlı istek ve dinamik fork/execve | Profillerin birlikte çalışması, genel TCP ve dağıtım programları |
 | 4 · AppImage | Paket 8. Kullanıcı alanında kendi Type 2 örneklerimiz, zlib ve XZ | Genel SquashFS, FUSE ve üçüncü taraf programları |
-| 5 · Seçili Windows programları | Bu işte değişiklik yok | PE ve Win32 kapsam dışında |
-| 6 · Ölçek ve gerçek donanım | Paket 7. QEMU'da VGA, PS/2, IDE ve BIOS ISO | Gerçek aygıtlar, SMP, DMA/IOMMU ve imzalı açılış |
+| 5 · Seçili Windows programları | [Sabit tabanlı PE32+](CONSOLE.md) ve üç KERNEL32 işleviyle bir konsol örneği | Başka DLL'ler, adres düzeltmeleri ve bağımsız Windows programları |
+| 6 · Ölçek ve gerçek donanım | Paket 7. QEMU'da VGA, PS/2, IDE ve BIOS ISO. [İki işlemciyle sayfa sayımı](../arch/x86_64/duo.S) | Gerçek aygıtlar, çok işlemcili zamanlayıcı, DMA/IOMMU ve imzalı açılış |
 
 Bu katkılar ilgili aşamanın tamamlandığını göstermez.
 
 ## Bekleyen güvenlik işleri
 
+[Durum tablosu](SECURITY.md) ile [test rehberi](TESTING.md) tek işlemcili
+QEMU profillerini kapsar. Kimlik, dosya izinleri, yol sınırları, salt
+okunur ortam ve kaynak kotaları için kabul ve ret deneyleri vardır.
+SMEP ve SMAP açılışta zorunludur. Çekirdek adresini değiştiren imaj
+`build/avis-aslr` dosyasıdır. Bu deneyler genel Linux uyumu veya
+fiziksel aygıt desteği anlamına gelmez.
+
 | Aşama | Sınanacak koruma ve kabul ölçütü |
 | --- | --- |
 | 2–3 | Yeni programlar eklenince kullanıcı tamponlarını, süreç kaynaklarını, sayfa ve süre sınırlarını yeniden doğrula. |
-| 3 | En az yetki, hesap ve dosya izinleri, bağlantılar, güvenilmeyen dosya sistemleri, eşzamanlı erişim, adres rastgeleleştirme, SMEP/SMAP, ağ paketleri ve erişim kuralları. Her izin için reddetme yolu sınanmalı. |
+| 3 | En az yetki, genel hesap yönetimi, eşzamanlı erişim, ağ paketleri ve erişim kuralları. Yeni profillerde dosya ve bağlantı izinlerini, güvenilmeyen ortamları, adres çeşitliliğini ve işlemci korumalarını yeniden doğrula. Her izin için reddetme yolu sınanmalı. |
 | 4 | AppImage ve SquashFS girdisi geçici dizinden çıkamamalı. İzinler ve kapanış temizliği bozuk paketlerde de denetlenmeli. |
 | 5 | PE bölüm sınırları, içe aktarmalar ve dar Win32 izinleri. Kapsam dışındaki çağrılar kontrollü reddedilmeli. |
 | 6 | Sürücü ve DMA sınırları, IOMMU, imzalı açılış ve güncelleme, modül yükleme, güvenilir rastgelelik, denetim günlüğü ve yan kanal riskleri gerçek platformda değerlendirilmeli. |

@@ -53,6 +53,7 @@ check: avis-kernel
 
 boot-test: avis-kernel
 	python3 tests/boot.py $(QEMU) avis-kernel
+	$(MAKE) -f Makefile -f tests/pending-wakeup.mk pending-wakeup
 
 abi-test: build/abi-test
 	python3 tests/boot.py $(QEMU) build/abi-test --abi
@@ -75,7 +76,7 @@ app-test: build/hello-libc build/libc-contract build/brk-limit build/fp $(FAULT_
 	python3 -B tests/size_limits.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/test_apps.py $(abspath $(GOOSE)) $(QEMU)
 
-test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test entropy-test rights-test identity-test permissions-test paths-test media-test aslr-test protection-test library-test resources-test
+test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test entropy-test rights-test identity-test permissions-test paths-test media-test aslr-test protection-test library-test resources-test console-test win-test duo-test tools-test system-test
 
 .PHONY: resources-test
 resources-test: avis-kernel build/resources build/hello-static
@@ -153,8 +154,13 @@ permissions-test: avis-kernel build/permissions build/hello-static
 identity-test: avis-kernel build/identity build/hello-static
 	python3 -B tests/identity.py $(abspath $(GOOSE)) $(QEMU)
 
-.PHONY: rights-test
-rights-test: avis-kernel build/rights build/hello-static
+.PHONY: rights-test ata-window-test
+build/ata-window: tests/ata-window.S $(ARCH)/ata.S | build
+	$(CC) -nostdlib -static -no-pie -Wl,--build-id=none,-z,noexecstack $< -o $@
+ata-window-test: build/ata-window
+	timeout 6 $<
+	@echo 'ATA: 24 frozen PIT read/write cases, single and multiple sectors OK'
+rights-test: avis-kernel build/rights build/hello-static ata-window-test
 	python3 -B tests/rights.py $(abspath $(GOOSE)) $(QEMU)
 
 .PHONY: entropy-test
@@ -223,3 +229,133 @@ build/avis-appimage: tests/appimage/avis-appimage.c $(wildcard tests/appimage/*.
 build/app-code: tests/appimage/AppRun.S Makefile | build
 	$(CC) -c $< -o build/AppRun.o
 	objcopy -j .text -O binary build/AppRun.o $@
+
+# A separate ring-3 text console. Keep the diagnostic CD and boot defaults.
+.PHONY: console console-iso
+build/sh.c: user/shell.goose $(GOOSE) Makefile | build
+	$(GOOSE) -DGS_MAX_STACKS=0 --header build/sh.h -o $@ $<
+
+build/avis-sh: build/sh.c user/start.S build/hello-static Makefile
+	$(CC) $(PROGFLAGS) -Os -ffreestanding -mgeneral-regs-only -fno-stack-protector \
+	    -fno-pie -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables \
+	    -Wl,--gc-sections build/sh.c user/start.S -o $@
+
+build/console-boot.o: $(ARCH)/cdboot.S Makefile | build
+	$(CC) -m64 -Wa,-mx86-used-note=no -DAVIS_CONSOLE -c $< -o $@
+
+build/avis-console.iso: tests/iso.py build/console-boot.o avis-kernel build/avis-sh
+	mkdir -p build/console-cd/build
+	$(LD) -m elf_x86_64 -Ttext 0x7c00 --oformat binary -o build/console-cd/build/cdboot.bin build/console-boot.o
+	cp avis-kernel build/console-cd/
+	cp build/avis-sh build/console-cd/build/hello-static
+	cd build/console-cd && python3 -B ../../tests/iso.py
+	mv build/console-cd/build/avis.iso $@
+
+CONSOLE_MACHINE := -machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap \
+    -m 128M -smp 1 -nodefaults -display none -no-reboot -nic none -vga std
+console-iso: build/avis-console.iso
+console: build/avis-console.iso
+	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -boot d -cdrom $<
+
+build/boot-duo.o: $(ARCH)/boot.S $(ARCH)/duo.S Makefile | build
+	$(CC) -m64 -DAVIS_DUO -c $< -o $@
+
+DUO_OBJECTS := $(subst build/boot.o,build/boot-duo.o,$(OBJECTS))
+build/avis-duo: $(DUO_OBJECTS) $(ARCH)/kernel.ld
+	$(LD) $(LDFLAGS) $(DUO_OBJECTS) -o $@
+
+.PHONY: console-linux console-mixed console-disk
+build/console.avfs: tests/progs/console-volume.S build/hello-static build/console-child build/SPIN \
+        /usr/bin/printf /usr/bin/basename /usr/bin/dirname /usr/bin/true /usr/bin/false /usr/bin/id /usr/bin/cat \
+        /lib64/ld-linux-x86-64.so.2 /usr/lib/libc.so.6 /usr/bin/echo /usr/bin/uname /usr/bin/pwd
+	$(CC) -m64 -c $< -o build/volume.o
+	objcopy -j .rodata -O binary build/volume.o $@
+
+console-linux: avis-kernel build/avis-sh build/console.avfs
+	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -kernel avis-kernel \
+	    -initrd build/console.avfs,build/avis-sh -append 'avis-run console fs .'
+
+build/mixed.avfs: tests/progs/console-volume.S build/console.avfs build/merhaba.exe build/win-library.exe
+	$(CC) -m64 -DAVIS_MIXED -c $< -o build/mixed.o
+	objcopy -j .rodata -O binary build/mixed.o $@
+
+console-mixed: avis-kernel build/avis-sh build/mixed.avfs
+	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -kernel avis-kernel \
+	    -initrd build/mixed.avfs,build/avis-sh -append 'avis-run console fs .'
+
+# Do not attach real devices or replace an existing volume.
+build/console-disk/build/ad03.img: | build
+	mkdir -p build/console-disk/build
+	cd build/console-disk && python3 -B ../../tests/ad03.py
+console-disk: avis-kernel build/avis-sh build/console-disk/build/ad03.img
+	test -f build/console-disk/build/ad03.img && test ! -L build/console-disk/build/ad03.img
+	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -kernel avis-kernel \
+	    -initrd build/avis-sh -append 'avis-run console disk' \
+	    -drive if=ide,index=0,format=raw,file=build/console-disk/build/ad03.img
+
+WINLINK := lld-link /timestamp:0 /entry:mainCRTStartup /subsystem:console /fixed /nodefaultlib
+build/console-win.obj: tests/progs/console-win.S | build
+	llvm-mc --triple=x86_64-pc-windows-msvc -filetype=obj $< -o $@
+build/%.lib: Makefile | build
+	printf '%s\n' 'LIBRARY $*.dll' EXPORTS GetStdHandle WriteFile ExitProcess >build/$*.def
+	llvm-dlltool -m i386:x86-64 -d build/$*.def -l $@
+build/merhaba.exe: build/console-win.obj build/KERNEL32.lib
+	$(WINLINK) /base:0x400000 /out:$@ $^
+build/win-base.exe: build/console-win.obj build/KERNEL32.lib
+	$(WINLINK) /base:0x600000 /out:$@ $^
+build/win-flags.exe: build/console-win.obj build/KERNEL32.lib
+	$(WINLINK) /base:0x400000 /section:.text,ERW /out:$@ $^
+build/win-library.exe: build/console-win.obj build/UNKNOWN.lib
+	$(WINLINK) /base:0x400000 /out:$@ $^
+
+# A mutation build carries only the kernel sources. The integration cases
+# are required for make test and for every standalone console test target.
+ifneq ($(filter test console-test win-test duo-test tools-test tools-positive tools-negative console-tools system-test system-transfer-test,$(MAKECMDGOALS)),)
+include tests/console.mk
+endif
+
+# Build an immutable template. Each session receives a separate copy.
+.PHONY: system-image console-system
+system-image: build/avis-system.img
+
+build/system-boot.bin: $(ARCH)/cdboot.S Makefile | build
+	$(CC) -m64 -Wa,-mx86-used-note=no -DAVIS_SYSTEM -c $< -o build/system-boot.o
+	$(LD) -m elf_x86_64 -Ttext 0x7c00 --oformat binary -o $@ build/system-boot.o
+
+build/hd.o: $(ARCH)/ata.S
+build/avis-hd: $(subst build/ata.o,build/hd.o,$(OBJECTS)) $(ARCH)/kernel.ld
+	$(LD) $(LDFLAGS) $(subst build/ata.o,build/hd.o,$(OBJECTS)) -o $@
+
+build/avis-system.img: tools/system.goose build/system-boot.bin build/avis-hd build/avis-sh build/hello-static build/merhaba.exe
+	@set -eu; d=$$(mktemp -d build/image.XXXXXXXX); \
+	$(GOOSE) run -g tools/system.goose -- "$$d/seed"; \
+	test "$$(stat -c %s "$$d/seed")" = 16777216; \
+	mv -fT "$$d/seed" $@; rmdir "$$d"
+
+console-system: build/avis-system.img
+	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -boot c \
+	    -drive if=ide,index=0,format=raw,file=$<,snapshot=on
+
+# Publish a new regular file on the output filesystem. Never truncate,
+# rename over, or open an existing destination for writing.
+.PHONY: system-recover system-get system-put
+system-recover system-put: tools/system.goose build/system-boot.bin build/avis-hd build/avis-sh build/hello-static build/merhaba.exe
+system-recover system-put system-get: tools/rescue.goose
+	@set -eu; umask 077; \
+	: "$${AVIS_FROM:?set AVIS_FROM to an offline 16 MiB image}" "$${AVIS_TO:?set AVIS_TO to a new file}"; \
+	test -f "$$AVIS_FROM" && test ! -L "$$AVIS_FROM" && test "$$(stat -c %s -- "$$AVIS_FROM")" = 16777216 || { echo "Invalid input image" >&2; exit 1; }; \
+	if test -e "$$AVIS_TO" || test -L "$$AVIS_TO"; then echo "Destination exists" >&2; exit 1; fi; \
+	d=$$(mktemp -d -- "$$(dirname -- "$$AVIS_TO")/.avis.XXXXXXXX"); \
+	trap 'rm -f -- "$$d/seed" "$$d/out"; rmdir -- "$$d"' EXIT; \
+	set --; \
+	if test "$@" != system-recover; then set -- "$${AVIS_PATH:?set AVIS_PATH to an absolute guest file name}"; fi; \
+	if test "$@" = system-put; then \
+	    : "$${AVIS_FILE:?set AVIS_FILE to a regular input file}"; \
+	    test -f "$$AVIS_FILE" && test ! -L "$$AVIS_FILE" || { echo "Invalid input file" >&2; exit 1; }; \
+	    set -- "$$@" "$$AVIS_FILE"; \
+	fi; \
+	if test "$@" != system-get; then $(GOOSE) run -g tools/system.goose -- "$$d/seed"; fi; \
+	$(GOOSE) run -g tools/rescue.goose -- "$$AVIS_FROM" "$$d/seed" "$$d/out" "$$@"; \
+	test -f "$$d/out" || exit 1; \
+	if test "$@" != system-get; then test "$$(stat -c %s -- "$$d/out")" = 16777216; fi; \
+	ln -T -- "$$d/out" "$$AVIS_TO"

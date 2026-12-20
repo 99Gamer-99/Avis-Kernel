@@ -5,14 +5,72 @@ Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlana
 Windows hedefi seçili programlar, tüm Windows değil.
 
 Proje kökünde `make clean && make && make test` çalıştırın. Son komut aşağıdaki
-yedi kontrolün ardından on beş ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
+yedi kontrolün ardından yirmi beş ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
 ve hangi çağrıda hangi yazmaçların korunacağını gösterir.
+
+## Metin konsolu ve yeni açılış deneyleri
+
+Beş hedef de [test tariflerini](../tests/console.mk) kullanır. Doğrudan
+çalıştırmak için aşağıdaki komutları depo kökünde çalıştırın.
+
+- `make console-test` on üç açılışta [sistem çağrılarını](../tests/progs/console-abi.S),
+  [yetki azaltmayı](../tests/progs/console-policy.S), PS/2 ve seri girişi,
+  geçersiz metin girişinin reddini, ISO üzerinde izin değişimini, üç AVFS
+  oturumunu ve dört AD03 açılışını denetler. [Goose metin testi](../tests/console_text.goose)
+  80×25 VGA sayfasının 4.000 baytını seri çıktı ve beklenen karakter
+  öznitelikleriyle karşılaştırır. 21 komutun tekil yardım satırlarını,
+  hatalı girişten sonraki istemi ve RAM'deki geçersiz dizin taşımasını
+  denetler. Assembly deneyi, hedefe sembolik bağlantı veya açık dizin
+  üzerinden ulaşıldığında da dizinin kendi içine taşınmasını reddeder.
+  `..` ile dizinin dışına çıkan geçerli bir yol kabul edilmelidir.
+  AD03'te üç geçersiz taşımadan önce ve sonra disk imajı birebir aynı
+  kalmalıdır. Geçerli taşımadan ve yeniden açılıştan sonra dosya yeni
+  konumundan okunmalıdır. Karma oturumda iki kez PE
+  çalışır. Yanlış biçim, bilinmeyen DLL ve fazladan argüman reddedilir.
+  Son Linux komutu da çalışmalıdır. PE deneyi için aşağıdaki araçlar gerekir.
+  İki sonsuz döngü sırayla sonlandırılır ve ardından `echo` çalışır.
+  `/usr/bin` altında [on yerel Linux komutu](../tests/progs/console-volume.S),
+  `/lib64/ld-linux-x86-64.so.2` ve `/usr/lib/libc.so.6` gerekir.
+- `make win-test` llvm-mc, llvm-dlltool ve lld-link ile
+  [PE örneğini](../tests/progs/console-win.S) üretir. Dört geçersiz yazma
+  reddedilmeli, doğru metin yazılmalı ve çıkış 42 olmalıdır. Diğer dört
+  açılış biçim, taban, bölüm izni veya kütüphane yüzünden reddedilmelidir.
+  [40 ek girdi](../tests/pe_format.goose) her seferinde bir alanı değiştirir.
+  Her girdi için 60–67 arasında beklenen ret kodu gelmeli ve program
+  başlamamalıdır. Özgün program sonunda tekrar çalıştırılır.
+- `make duo-test` 128 MiB, 512 MiB ve 4 GiB için birer tek işlemcili ve
+  ikişer çift işlemcili açılış yapar. [Açılış sayımı](../arch/x86_64/duo.S),
+  uygulama çıktısı, çıkış kodu ve sayfaların geri alınması denetlenir.
+
+- `make tools-test` normal ve adresleri rastgele yerleştirilen iki çekirdekte
+  [18 GNU aracının](../tests/progs/tools-volume.S) 21 komutunu çalıştırır.
+  [Çıktı ve dönüş kodları](../tests/tools_text.goose) birlikte denetlenir.
+  [Çağrı testi](../tests/progs/tools-abi.S) dosya konumunu, bağlantıları,
+  işlemci maskesini ve zamanlayıcıyı sınar. [Bellek örneği](../tests/progs/bss.S)
+  255 ve 256 sayfada sıfırları ve uçlardaki yazmayı denetler. 257 sayfa
+  reddedilmelidir. 13 kasıtlı değişikliğin her birinde beklenen sapma,
+  kaynak geri alındığında doğru davranış aranır.
+- `make system-test` geçici 16 MiB imajlarda toplam 12 BIOS açılışı yapar.
+  [Sistem imajı](../tools/system.goose) üzerindeki dosyalar ve izinler
+  yeniden açılışta korunmalıdır. Eksik sektör veya yanlış etiket diski
+  değiştirmeden hata vermelidir. Açılış bölümü silinince
+  [kurtarma](../tools/rescue.goose) yeni bir dosyaya yapılır. Tek bir
+  sağlam kopyadan dönüş, ikisi de bozukken ret ve mevcut hedefin
+  korunması ayrıca denetlenir.
+  Bu açılışların dördü `make system-transfer-test` ile ayrı da çalışır.
+  [Dosya aktarımı](DISK_TOOLS.md#dosya-aktarımı) boş dosyayı, 65.537 baytı,
+  son sektörü ve 32. kaydı korur. Silinen kaydın yeri kullanıldığında
+  diğer dosyaların içeriği korunur. İzin verilmeden çalıştırma reddedilir.
+  ELF ve PE örnekleri izinden sonra çalışır. 20 geçersiz aktarım isteği,
+  çelişen eşit sürümler dahil, çıktı vermeden reddedilmelidir.
+
+[Kullanım ve sınırlar](CONSOLE.md) metin konsolunu ve özel imajları açıklar.
 
 ## Kısa özet
 
 | Komut | Neyi doğrular | Geçme ölçütü |
 | --- | --- | --- |
-| `make` | Goose kaynağının C'ye çevrilip bağlanması | `avis-kernel` üretilir |
+| `make` | Goose kaynağının C'ye çevrilip bağlanması | `avis-kernel` ve `build/avis-aslr` üretilir |
 | `make check` | Goose birim testleri + ELF/Multiboot yerleşimi | Çıkış kodu `0` |
 | `make boot-test` | 128 MiB, modülsüz çekirdek | Gönüllü ve zorunlu geçişler, sayfalar, Ring 3, seri günlük ve son işlemci durumu |
 | `make abi-test` | Aynı assembly nesneleriyle ayrı test ikilisi | Yazmaçlar, yığın hizası ve COM1 sözleşmesi geçer |
@@ -140,6 +198,14 @@ sıfır olduğunu denetler.
 - `RAX=0000000041564953`: çekirdek `AVIS` imzasını döndürdü.
 - `HLT=1`: işlemci beklemeye alındı, sonsuz döngüde değil.
 - Normal dönüşte `RSP`, o ikilinin `stack_top` simgesine eşit olmalıdır.
+
+İkinci açılış için yalnızca geçici test imajına
+`tests/pending-wakeup.S` eklenir. Altıncı IRQ0 sırasında kesme denetleyicisine
+bir sonraki zamanlayıcı isteği gelene dek beklenir. İstek gelmezse deney
+`0xe204` ile durur. Bekleyen kesme `hold_ticks` içinde fazladan sayılmamalıdır.
+`--pending-irq` denetimi yedinci kesmenin A görevinin ilk komutunda geldiğini,
+aynı işlemci durumuna dönüldüğünü ve toplam 13 kesmeyi doğrular. Normal
+çekirdek ve süre sınırları değişmez.
 
 Çalışan bir işlemciden alınan tek bir `info registers` yanıtının satırları
 farklı anları gösterebilir. Bu yüzden her okumadan önce QMP ile `stop`
@@ -863,7 +929,7 @@ Seri başlıklar ve çekirdek çıkış kayıtları program çıktısına dahil 
 | [disk-tools-test](../tests/disk_tools.py) | Çevrimdışı aktarım ve durum, var olan hedef, CRC, doğrulama ve üç kesinti | 13 |
 | [quota-test](../tests/quotas.py) | Kabul, mmap, brk, fork, execve, süre, yetim ve yeniden kullanım | 15 |
 | [entropy-test](../tests/entropy.py) | RDRAND, açılış, PIE, AT_RANDOM, getrandom ve execve | 8 |
-| [rights-test](../tests/rights.py) | Açık dosya ve dizin hakları, düşürme, ret ve süreç geçişi | 16 |
+| [rights-test](../tests/rights.py) | Açık dosya ve dizin hakları, düşürme, ret, süreç geçişi ve iki ATA bekleme deneyi | 18 |
 | [identity-test](../tests/identity.py) | Kullanıcı ve grup seçimi, miras, kimlik değişimi reddi ve disk sahipliği | 14 |
 | [permissions-test](../tests/permissions.py) | Üç izin sınıfı, kip sorgusu ve değişikliği, kalıcılık | 13 |
 | [paths-test](../tests/paths.py) | openat2 dizin sınırı, bağlantı izleme, yapı boyutu ve izin kontrolü | 15 |
@@ -935,6 +1001,38 @@ AVFS üzerinde çocuğun hakları, başarısız ve başarılı `execve` ile CLOE
 RAM imajında salt okuma hakkının düşürülmesi denenir. Her konuktan sonra
 sağlam bir program çalışmalı, bütün çerçeve ve eşlemeler bırakılmalıdır.
 
+[AD01 yazma deneyi](../tests/rights.py) `-icount shift=1` ile yalnız geçici
+imajın yazmasını yavaşlatır (`bps_wr=4096`). Konuk `Xerhaba` içindeki ilk
+baytı değiştirir. 4096 baytın tamamı beklenen imajla eşleşmelidir.
+`ata-short` ortak sorgu tavanını 500.000’e indirir. `ata-timeout` ise
+FLUSH sonrası hiçbir durumun hazır sayılmamasını sağlar. İkisinde de
+konuk tek baytlık yazmada EIO ile 91 döndürmeli, değişiklik geri
+alındığında 0 ile çıkmalıdır. İkinci deneyde GDB, son sektörün
+aktarıldığını ve [PIT sınırının](ARCHITECTURE.md#ad01-ve-ide) bağımsız
+sorgu sınırından önce dolduğunu da doğrular. Geçmişteki tekil AD01
+ve AD02 hatalarında bu ölçümler kaydedilmedi. Ortak nedenleri kesinleşmedi.
+
+`make rights-test` ayrıca [Assembly sınır testini](../tests/ata-window.S)
+çalıştırır. `make ata-window-test` bu 24 durumu tek başına çalıştırır.
+Sınama kopyasında işlemci portları yerine sabit bir zamanlayıcı ve sayılı
+meşgul yanıtları kullanılır. Gerçek diske erişilmez. Okuma ve yazmada
+7, 8, 9, 15, 16, 17, 32 ve 128 sektörde komut seçimi, aktarım boyutu,
+işaretçi ilerlemesi ve bütçenin
+yenilendiği nokta denetlenir. Aynı grupta 8.388.607 sonuçsuz sorgudan
+sonra işlem tamamlanır, 8.388.608'de EIO beklenir. QEMU'daki yavaş yazma
+ve zaman aşımı deneyleri ayrıca zorunludur.
+
+**Sorgu sayısını ayrı sınamak için** depo kökünde
+`make -f Makefile -f tests/ata-check.mk ata-check` çalıştırılabilir.
+Yazma hızını sınırlamak, konuk işlemcinin aygıt hazır olmadan önce
+kaç kez durum okuyacağını sabitlemez. [Ek deney](../tests/ata-check.mk)
+önce olağan sürücüyle gecikmeli AD01 yazmasını doğrular. Sonra iki özel
+imajda [Assembly kodu](../tests/ata-busy.S) son veri sektörünün hazır
+yanıtını 500.000 sorgu erteler. Kısa tavanla 91, asıl tavanla 0, aynı
+disk içeriği ve sonraki programın başarıyla tamamlanması beklenir.
+Sınama kodu normal çekirdeğe bağlanmaz. Bu deney geçse bile
+`rights-test` içindeki bir başarısızlık açık kalır.
+
 `make entropy-test` özelliği kapalı işlemcide tam olarak `0xe402` bekler.
 [Konuk](../tests/progs/entropy.S) gerçek veriyi yazdırmadan yeni örnekleri,
 sayfa sınırını, eksik ikinci sayfayı, arızada tamponun korunmasını ve eski
@@ -948,10 +1046,9 @@ Bu anda sanal işlemci hâlâ durmuş olabilir. Sınayıcı tuş göndermeden
 olmasını da bekler. Böylece gecikmiş bir devam komutu ilk tuşun
 kaybolmasına yol açmaz. Beklenen COM1 ve VGA metinleri aynen aranır.
 
-İlk yedi hedefteki 269 deneye 351 deney eklenir. Tanımlı 620 bozmanın
-553’ünde geri dönüş de sınanır. Son tam başarılı koşu aile kotalarından
-önceki 606 bozmayı kapsadı. Aile kotalarına ait 14 ek bozma yalnız
-hedefli koşuda doğrulandı. [Ayrı derleme](../tests/variants.py)
+İlk yedi hedefteki 269 deneye 353 deney eklenir. Tanımlı 622 bozmanın
+555’inde geri dönüş de sınanır. Önceki 606 deneye aile kotaları için
+14 ve ATA beklemesi için 2 deney eklendi. [Ayrı derleme](../tests/variants.py)
 değiştirilen kopyada hedeflenen hata ile 1, geri alınca 0 ister. Disk komut
 uzunluğu, nIEN, i8042 zaman aşımı ve CR3 için bağlanmış makine kodu da
 okunur. AppImage denemelerinde geçici kullanıcı programı derlenir.
@@ -974,6 +1071,8 @@ kesmesindeki sıra değişimini kaldırır. `deferred-turn` ayrı bir kopyada
 her yazma çağrısının içinde `hold_ticks` ile iki gerçek PIT kesmesi bekler
 ve yalnız ertelenen sıra değişimini kaldırır. Her iki bozmada da fark
 10 olmalıdır. İkinci deneyin geri alma koşusunda aynı iki kesme korunur.
+`hold_ticks` burada sistem çağrısının RCX içindeki bellek penceresi
+uzunluğunu da korur. Aksi halde deney yer değiştirmeyi ölçemeden durur.
 TID değişince çocuk hatası görülür. Linux'ta çıktı sırasına sınır konmaz. Bu kısa koşu,
 her iş yükü için adalet kanıtı sağlamaz. İki exec-test ile tam hello-libc
 imajı yan yana sığmadığında ikinci modül 44 ile reddedildi. Yalnız

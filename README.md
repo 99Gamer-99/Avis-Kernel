@@ -3,6 +3,21 @@ This is a new kernel and its not linux, its not windows, but its goal is to run 
 
 **Current status**
 
+`make console` ile [metin konsolunu](docs/CONSOLE.md) açın.
+`demo /tmp/selam` ve ardından `run /tmp/selam 42` yazarak ilk programı çalıştırın.
+`make console-iso` geçici dosya sistemi kullanan `build/avis-console.iso` üretir.
+`make console-linux` salt okunur Linux araçlarını, `make console-disk` ayrı
+bir AD03 deneme diskini kullanır. Deneme diski `make clean` ile silinir.
+
+**Tek dosyadan açılış** için `make system-image` ile 16 MiB boyutunda
+`build/avis-system.img` üretin. `make console-system` bu kalıbı QEMU'da
+geçici değişikliklerle açar. `cat /oku`, `run /selam 42` ve
+`win /merhaba.exe` ile deneyin. Verileri saklamak için
+[ayrı bir çalışma imajı](docs/CONSOLE.md#kalıcı-oturum) kullanın.
+[Çevrimdışı kurtarma](docs/DISK_TOOLS.md#sistem-imajını-kurtarma) yeni dosya üretir.
+[Dosya aktarımı](docs/DISK_TOOLS.md#dosya-aktarımı) için `make system-put` ve `make system-get` kullanılır.
+`make console-tools` ise ayrı bir oturumda 18 yerel GNU aracını açar.
+
 Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
@@ -23,8 +38,13 @@ zlib ve XZ sıkıştırmalı Type 2 paketleri geçici belleğe çıkarır.
 Genel Linux, Windows ve AppImage uygulama desteği henüz yok.
 
 `make test` önce eski yedi hedefi, ardından dosya, bellek, süreç,
-disk, ağ, PIE, VGA/PS/2, BIOS, AppImage, disk aracı, süreç kotası ve rastgelelik
-deneylerini çalıştırır. `make disk-tools-test` ve `make quota-test` ayrı
+disk, ağ, PIE, VGA/PS/2, BIOS, AppImage, disk aracı, süreç kotası,
+rastgelelik, tanıtıcı hakları, kimlik, izinler, yollar, salt okunur ortam,
+adres yerleşimi, işlemci korumaları, kitaplıklar, aile kotaları, metin
+konsolu, PE32+ örneği, iki işlemcili sayfa sayımı, Linux komutları ve
+sistem diski kurtarmasını sınar.
+[32 hedefin kapsamı](docs/TESTING.md) ve [güvenlik durumu](docs/SECURITY.md)
+ayrı belgelenmiştir. `make disk-tools-test` ve `make quota-test` ayrı
 çalıştırılabilir. Örneğin `avis-run quota 600 80` her süreç için en çok
 600 özel sayfa ve 80 zamanlayıcı kesmesi tanır. [Kota kullanımı](docs/ARCHITECTURE.md#süreç-kotaları)
 `make iso` ile `build/avis.iso` oluşturulur. `make hardware-test` bu
@@ -33,7 +53,10 @@ kalıbı QEMU'da sanal CD olarak açar. Gerçek donanım denenmedi.
 `make dynamic-probe` için [testte kullanılan glibc dosyaları](docs/TESTING.md)
 ve PIE üreten bir GCC gerekir. Test verisi `build/` altında kalır.
 `make disk-test` `build/` altında üretilen AD01, AD02 ve AD03 imajlarını kullanır.
-Bu deneyler yalnız tek işlemcili QEMU içindir. Gerçek disk bağlamayın.
+`make duo-test` dışında tek işlemcili QEMU kullanılır. Gerçek disk bağlamayın.
+`make win-test`, `make console-mixed` ve `make console-test` ayrıca llvm-mc,
+llvm-dlltool ve lld-link gerektirir. [Karma oturumda](docs/CONSOLE.md)
+`run /echo ilk`, `win /merhaba.exe` ve `run /echo son` aynı kabukta çalışır.
 
 [Mimari ve çağrı kuralları](docs/ARCHITECTURE.md) · [Uyumluluk defteri](docs/COMPATIBILITY.md) · [Test rehberi](docs/TESTING.md) · [Yol haritası](docs/ROADMAP.md)
 
