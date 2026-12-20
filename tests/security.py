@@ -54,7 +54,7 @@ def probe(qemu, image, name):
     trace, serial = root / "trace", root / "serial"
     names = subprocess.check_output(["nm", image], text=True)
     sym = {n: int(a, 16) for a, _, n in map(str.split, names.splitlines())}
-    cmd = [qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", "qemu64", "-smp", "1",
+    cmd = [qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", boot.CPU, "-smp", "1",
            "-icount", "shift=5",
            "-m", "128M", "-nodefaults", "-display", "none", "-no-reboot", "-kernel", image,
            "-d", "int", "-D", str(trace), "-serial", f"file:{serial}", "-qmp", "stdio"]
@@ -306,27 +306,61 @@ def check_records(matrix):
         links = re.findall(r"\]\(([^)]+)\)", evidence)
         if not links or any(not (Path("docs") / link).is_file() for link in links):
             raise ValueError(f"Missing evidence for {i}")
-        if i in (19, 20, 23, 28):
+        if i == 13:
+            required = {"../tests/dynamic.py", "../tests/slides.py", "../tests/progs/slides.c",
+                        "../arch/x86_64/relocate.S", "../arch/x86_64/relocate.py"}
+            if phase != "3-6" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing ASLR evidence or wrong status")
+        elif i == 18:
+            required = {"../tests/boot.py", "../tests/protection.py", "../arch/x86_64/boot.S",
+                        "../arch/x86_64/interrupts.S", "../arch/x86_64/spaces.S", "TESTING.md"}
+            if phase != "1 ve 3" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing CPU protection evidence or wrong status")
+        elif i in (19, 20, 23, 28):
             if phase != "2" or status != "kısmen" or not {"../tests/apps.py", "../tests/libc.py"}.issubset(links):
                 raise ValueError(f"Expected bounded ELF/syscall evidence for {i}")
-        elif i in (21, 22, 32, 33, 34):
-            if phase != ("3-4" if i == 33 else "3") or status != "kısmen" or not {
-                "../tests/disk.py", "../tests/fileio.py"
-            }.issubset(links):
-                raise ValueError(f"Missing restricted filesystem evidence for {i}")
+        elif i == 21:
+            required = {"../tests/disk.py", "../tests/fileio.py", "../src/files.goose",
+                        "../tests/rights.py", "../tests/progs/rights.c"}
+            if phase != "3" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing descriptor authority evidence or wrong status")
+        elif i == 22:
+            required = {"../tests/disk.py", "../tests/fileio.py", "../src/application.goose",
+                        "../tests/identity.py", "../tests/progs/identity.c"}
+            if phase != "3" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing identity evidence or wrong status")
+        elif i == 32:
+            required = {"../tests/disk.py", "../tests/fileio.py", "../src/disk.goose",
+                        "../tests/permissions.py", "../tests/progs/permissions.c"}
+            if phase != "3" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing permissions evidence or wrong status")
+        elif i == 33:
+            required = {"../tests/disk.py", "../tests/fileio.py", "../src/files.goose",
+                        "../tests/paths.py", "../tests/progs/paths.c"}
+            if phase != "3-4" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing paths evidence or wrong status")
+        elif i == 34:
+            required = {"../tests/disk.py", "../tests/fileio.py", "../src/disk.goose",
+                        "../tests/media.py", "../tests/progs/media.c"}
+            if phase != "3" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing media evidence or wrong status")
         elif i == 30:
             if phase != "4" or status != "kısmen" or not {
                 "../tests/test_package.py", "../tests/appimage/avis-appimage.c"
             }.issubset(links):
                 raise ValueError("Expected narrow Type 2 evidence")
         elif i == 35:
-            if phase != "2-3" or status != "kısmen" or not {
-                "../tests/dynamic.py", "../src/loader.goose", "../src/vma.goose"
+            if phase != "2-3" or status != "uygulandı" or not {
+                "../tests/dynamic.py", "../src/loader.goose", "../src/vma.goose",
+                "../tests/library.py", "../tests/progs/dyn-map.c"
             }.issubset(links):
-                raise ValueError("Missing restricted dynamic linker evidence")
+                raise ValueError("Missing dynamic linker evidence or wrong status")
         elif i == 45:
-            if status != "kısmen" or "kriptografik değildir" not in evidence or "../tests/libc.py" not in links:
-                raise ValueError("Startup bytes have no cryptographic guarantee")
+            required = {"../arch/x86_64/boot.S", "../tests/libc.py", "../tests/entropy.py",
+                        "../tests/progs/entropy.S"}
+            if (phase != "3-6" or status != "uygulandı" or "kriptografik değildir" not in evidence
+                    or not required.issubset(links)):
+                raise ValueError("Missing RNG evidence or wrong status")
         elif phase.startswith(("2", "3", "4", "5", "6")) and status not in {"yok", "kapsam dışı"}:
             raise ValueError(f"Premature claim for {i}")
 
@@ -345,6 +379,38 @@ def documentation():
         raise SystemExit("Missing static libc evidence")
     matrix = Path("docs/SECURITY.md").read_text()
     check_records(matrix)
+    for number, kind, refs in (
+        (13, "ASLR", ("../tests/dynamic.py", "../tests/slides.py", "../tests/progs/slides.c",
+                      "../arch/x86_64/relocate.S", "../arch/x86_64/relocate.py")),
+        (18, "CPU protection", ("../tests/boot.py", "../tests/protection.py", "../arch/x86_64/boot.S",
+                                "../arch/x86_64/interrupts.S", "../arch/x86_64/spaces.S", "TESTING.md")),
+        (35, "dynamic linker", ("../tests/dynamic.py", "../src/loader.goose", "../src/vma.goose",
+                                "../tests/library.py", "../tests/progs/dyn-map.c")),
+        (21, "descriptor authority", ("../src/files.goose", "../tests/rights.py", "../tests/progs/rights.c")),
+        (22, "identity", ("../src/application.goose", "../tests/identity.py", "../tests/progs/identity.c")),
+        (32, "permissions", ("../src/disk.goose", "../tests/permissions.py", "../tests/progs/permissions.c")),
+        (34, "media", ("../src/disk.goose", "../tests/media.py", "../tests/progs/media.c")),
+        (33, "paths", ("../src/files.goose", "../tests/paths.py", "../tests/progs/paths.c")),
+    ):
+        common = () if number in (13,18,35) else ("../tests/disk.py", "../tests/fileio.py")
+        for ref in (*common, *refs):
+            rows = matrix.splitlines()
+            row = next(i for i, line in enumerate(rows) if line.startswith(f"| {number} |"))
+            rows[row] = rows[row].replace(ref, "../tests/apps.py")
+            try:
+                check_records("\n".join(rows))
+            except ValueError as error:
+                if str(error) != f"Missing {kind} evidence or wrong status":
+                    raise
+            else:
+                raise SystemExit(f"Missing {kind} evidence accepted: {ref}")
+    try:
+        check_records(matrix.replace("../tests/entropy.py", "../tests/apps.py"))
+    except ValueError as error:
+        if str(error) != "Missing RNG evidence or wrong status":
+            raise
+    else:
+        raise SystemExit("Missing RNG failure tests passed")
     try:
         check_records(matrix.replace("| 1 | Tehdit modeli", "| ? | Tehdit modeli"))
     except ValueError:

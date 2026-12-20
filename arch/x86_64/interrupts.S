@@ -40,6 +40,9 @@ vectors:
  * CPU state. 22 qwords total, 16-aligned before call. IRQ0 sends EOI.
  * An interrupted export may only accumulate ticks and a pending bit. */
 .Lcommon:
+    /* AC can be set by user mode. Preserve the interrupted flags only
+     * in the hardware frame. No handler inherits user access. */
+    clac
     cld
     .irp reg,rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
         push %\reg

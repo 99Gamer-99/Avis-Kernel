@@ -26,7 +26,7 @@ ERRORS = {'missing': '46 ENOENT', 'permission': '47 EACCES', 'bad-ld': '48 ENOEX
           'long': '49 ENAMETOOLONG', 'size': '48 ENOEXEC', 'nul': '48 ENOEXEC',
           'overflow': '48 ENOEXEC', 'wx': '48 ENOEXEC', 'budget': '50 ENOMEM'}
 CASES = [
-    ('aslr',IMAGE,'0x400000 + (app_seed() & 0x07fff000)','0x400000','fixed'),
+    ('aslr',IMAGE,'0x400000 + (offsets[0] & 0x07fff000)','0x400000','fixed'),
     ('dynamic-exec','src/process.goose','prepare_image(file,buf)','validate_image(file)','dynamic child'),
     ('permission',IMAGE,'ld.kind != 5','ld.kind != 1 && ld.kind != 5','permission'),
     ('relative',IMAGE,"file[at] != '/' || ",'','relative'),
@@ -52,7 +52,7 @@ def headers(data,kind):
     return [h for h in range(start,start+count*56,56) if struct.unpack_from('<I',data,h)[0]==kind]
 
 
-def volume(dst,case):
+def volume(dst,case,extra=()):
     ld,c,m = [bytearray(f.read_bytes()) for f in LIBS]
     if case=='bad-ld':
         ld[0]=0
@@ -69,6 +69,7 @@ def volume(dst,case):
            (3,1,'libc.so.6',c),(3,1,'libm.so.6',m)]
     if case=='fork':
         items.extend([(0,5,'hello-dyn',MAIN.read_bytes()),(0,5,'invalid',b'bad')])
+    items.extend(extra)
     dst.write_bytes(struct.pack('<4sII',b'AVFS',1,len(items))+
                     b''.join(struct.pack('<4I64s',p,k,len(n),len(d),n.encode()) for p,k,n,d in items)+
                     b''.join(d for *_,d in items))
@@ -77,7 +78,7 @@ def volume(dst,case):
 
 def boot(qemu,kernel,files,**kw):
     arg=kw.pop('arg','')
-    return guest.run(qemu,kernel,files,'avis-run dyn'+arg,shift=1,cpu='qemu64,+rdrand',**kw)
+    return guest.run(qemu,kernel,files,'avis-run dyn'+arg,shift=1,**kw)
 
 
 def error(qemu,kernel,root,case):

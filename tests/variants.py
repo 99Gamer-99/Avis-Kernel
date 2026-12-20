@@ -9,25 +9,31 @@ import sys
 import security
 
 
-def run(goose, qemu, script, cases, fixture=None):
+def run(goose, qemu, script, cases, fixture=None, image='avis-kernel'):
     def check(case):
         label, path, old, new, expected = case
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
             security.copy_sources(work)
-            reference = Path('avis-kernel')
+            reference = Path(image)
             if fixture:
                 security.edit(work, fixture)
                 sp.run(['make','-s','GOOSE='+goose],cwd=work,timeout=45,check=True)
                 reference = work/'fixture'
-                (work/'avis-kernel').rename(reference)
+                (work/image).rename(reference)
             original = (work/path).read_bytes()
             security.edit(work, (path,old,new))
             for broken in (True,False):
                 if not broken:
                     (work/path).write_bytes(original)
                 sp.run(['make','-s','GOOSE='+goose],cwd=work,timeout=45,check=True)
-                kernel = work/'avis-kernel'
+                kernel = work/image
+                # Instruction injection can change page-aligned symbol addresses.
+                # Resolve the exact failure from the linked image before the probe.
+                if broken and callable(expected):
+                    expected = expected(kernel)
+                    if not isinstance(expected,str) or not expected or expected == 'OK':
+                        raise ValueError('invalid failure expectation for '+label)
                 if not broken and kernel.read_bytes() != reference.read_bytes():
                     raise RuntimeError('rebuild differs')
                 phase = label + ('/broken' if broken else '/restored')

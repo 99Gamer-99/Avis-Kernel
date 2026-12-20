@@ -225,27 +225,6 @@ proc_exec:
     ret
 .size proc_exec,.-proc_exec
 
-/* SysV leaf. No input, RAX=mixed TSC sample, not cryptographic.
- * Preserve RBX/RBP/R12..15/RSP, RSP%16=8. Reads time, no writes. */
-.globl app_seed
-.type app_seed,@function
-app_seed:
-    push %rbx
-    mov $1,%eax
-    cpuid
-    pop %rbx
-    test $0x40000000,%ecx
-    jz 1f
-    rdrand %rax
-    jc 2f
-1:  rdtsc
-    shl $32, %rdx
-    or %rdx, %rax
-    movabs $0x9e3779b97f4a7c15, %rdx
-    imul %rdx, %rax
-2:  ret
-.size app_seed,.-app_seed
-
 /* SysV leaf. RDI=validated user FS base, void. RSP%16=8, preserve
  * RBX/RBP/R12..15/RSP. Update IA32_FS_BASE for the only live process. */
 .globl app_set_fs

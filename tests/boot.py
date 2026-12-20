@@ -23,6 +23,7 @@ CASES = (
     ("PF A NX STACK STOP", 14, 21, 0x40003000, None),
     ("GP A CLI STOP", 13, 0, None, "user_cli"),
 )
+CPU = "qemu64,+rdrand,+smep,+smap"
 GPRS = "R15 R14 R13 R12 R11 R10 R9 R8 RBP RDI RSI RDX RCX RBX RAX".split()
 
 # Low to high offsets in the frame pushed by context_switch.
@@ -747,7 +748,8 @@ def check_spaces(calls, events, symbols, frames, live, resumes):
             top = symbols["user_stacks"] + slot * 16384 + 8192
             if (host[:3] != (49, 0, 0) or host[3]["CR3"] != symbols["pml4"] or cpl != 3 or
                     cpu["CR3"] != frames[7*slot] or not cpu["CR0"] & (1 << 16) or
-                    not cpu["EFER"] & (1 << 11) or cpu["RSI"] != (42, 1, 42, 2)[i] or
+                    cpu["CR4"] & 0x300000 != 0x300000 or not cpu["EFER"] & (1 << 11) or
+                    cpu["RSI"] != (42, 1, 42, 2)[i] or
                     cpu["R13"] != trial or cpu["RFL"] & 0x3000 or
                     leave["RDI"] != slot or leave["RSI"] != cpu["CR3"] or
                     leave["RDX"] != top - 176 or resumes[j]["RSP"] != top - 40):
@@ -907,7 +909,7 @@ def main():
         log = Path(work) / "com1.log"
         trace = Path(work) / "cpu.log"
         # Drive PIT time by guest instructions, including under GDB and host contention.
-        cmd = [args.qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", "qemu64", "-smp", "1",
+        cmd = [args.qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", CPU, "-smp", "1",
                "-icount", "shift=5",
                "-m", f"{args.ram}M", "-nodefaults",
                "-display", "none", "-no-reboot", "-kernel", args.kernel,

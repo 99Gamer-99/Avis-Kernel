@@ -6,7 +6,7 @@
 .balign 4
 header:
     .long MAGIC, FLAGS, -(MAGIC + FLAGS)
-    .long header, image_start, load_end, bss_end, _start
+    .long header, image_start, load_end, bss_end, boot_target
 
 .section .text.start,"ax"
 .code32
@@ -28,14 +28,40 @@ _start:
     /* Build the final low mapping before paging. Multiboot zeroes BSS.
      * No kernel write+execute window, even during early C/Goose calls. */
     mov %ebx, %esi
+    /* No user code without all three hardware checks. EBX holds
+     * CPUID results here. ESI retains the Multiboot pointer. */
+    mov $0x80000000, %eax
+    cpuid
+    cmp $0x80000001, %eax
+    jb .Lmissing_nx
     mov $0x80000001, %eax
     cpuid
     test $0x100000, %edx
-    jnz 1f
+    jz .Lmissing_nx
+    xor %eax, %eax
+    cpuid
+    cmp $7, %eax
+    jb .Lsmep_missing
+    mov $7, %eax
+    xor %ecx, %ecx
+    cpuid
+    test $0x80, %ebx
+    jz .Lsmep_missing
+    test $0x100000, %ebx
+    jnz .Lfeatures
+    mov $0xe419, %eax
+    jmp protection_stop
+.Lsmep_missing:
+    mov $0xe418, %eax
+    jmp protection_stop
+.Lmissing_nx:
     mov $0xe401, %eax
-0:  hlt
-    jmp 0b
-1:  mov %esi, %ebx
+.globl protection_stop
+protection_stop:
+    hlt
+    jmp protection_stop
+.Lfeatures:
+    mov %esi, %ebx
     movl $(pdpt + 3), pml4
     movl $(pd + 3), pdpt
     movl $(kernel_pt + 3), pd
@@ -75,7 +101,7 @@ _start:
     cmp $512, %ecx
     jb .Lpage
     mov %cr4, %eax
-    or $0x20, %eax             /* PAE */
+    or $0x300020, %eax         /* SMAP, SMEP, PAE */
     mov %eax, %cr4
     mov $pml4, %eax
     mov %eax, %cr3
@@ -92,25 +118,68 @@ _start:
 /* Internal jump: EBP = magic. No return or preserved registers.
  * Save EBX to boot_info, install aligned RSP, call kernel_entry(EDI=magic). */
 long_mode:
+    clac
     mov $stack_top, %esp
     mov %ebp, %edi
     mov %ebx, %esi
     mov %rsi, boot_info(%rip)
     xor %ebp, %ebp
-    /* Per-boot variation only. RDTSC is not a cryptographic RNG. */
-    rdtsc
-    shl $32, %rdx
-    or %rdx, %rax
-    imul $0x45d9f3b, %rax, %rax
+    /* One CPU, fixed capabilities. Require a working generator before C. */
+    mov $1, %eax
+    cpuid
+    test $0x40000000, %ecx
+    jz .Lno_random
+    call app_seed
+    test %rax, %rax
+    jz .Lno_random
+    mov %rax, %r8
+    call app_seed
+    cmp %r8, %rax
+    je .Lno_random
     and $-256, %rax
-    or $0x100, %rax
+    jz .Lno_random
     mov %rax, __stack_chk_guard(%rip)
+    xor %eax, %eax
+    xor %r8d, %r8d
     call kernel_entry
     /* Keep the Goose return value in EAX for the boot test. */
 idle:
     hlt
     jmp idle
+.Lno_random:
+    mov $0xe402, %eax
+    jmp idle
 .size _start, .-_start
+
+/* SysV leaf. Only the relocated link address changes. */
+.globl app_slide
+.type app_slide,@function
+app_slide:
+    mov $image_start,%eax
+    sub $0x100000,%eax
+    ret
+.size app_slide,.-app_slide
+
+/* SysV leaf after CPUID above. No input. Clobbers only RAX, RCX, flags.
+ * Return 0 on failure. Reject stuck endpoints even when CF is set.
+ * At most one attempt plus ten retries per word. No clock fallback. */
+.globl app_seed
+.type app_seed,@function
+app_seed:
+    mov $11, %ecx
+.Lrandom_try:
+    rdrand %rax
+    jc .Lrandom_valid
+    dec %ecx
+    jnz .Lrandom_try
+.Lrandom_failed:
+    xor %eax, %eax
+    ret
+.Lrandom_valid:
+    cmp $-1, %rax
+    je .Lrandom_failed
+    ret
+.size app_seed,.-app_seed
 
 /* SysV: EDI = error code, no return. No preservation required.
  * Entry RSP%16=8, no stack access. Disable interrupts and halt with EAX. */

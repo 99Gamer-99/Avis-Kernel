@@ -239,7 +239,11 @@ vm_leave:
     add $8192-176, %rdi
     cmp %rdx, %rdi
     jne 1f
+    /* One fixed counter in the embedded fixture, never a user pointer.
+     * IF is clear and the active root and privilege stack were checked. */
+    stac
     mov UDATA, %rax
+    clac
 1:  mov $pml4, %ecx
     mov %rcx, %cr3
     movq $0, tss+4(%rip)

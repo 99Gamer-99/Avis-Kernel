@@ -10,8 +10,11 @@ let HEAP_PAGES = 64;
 let USER_BASE = 0x400000;
 let LOAD_END = 0x3fe00000;
 let USER_TOP = 0x40000000;
-let STACK_END = USER_TOP - PAGE;
-let STACK_BASE = STACK_END - STACK_PAGES * PAGE;
+var STACK_END: u64;
+var STACK_BASE: i64;
+let VM_GROUPS = 8;
+var VM_BASE: i64;
+var VM_DIR: i64;
 let HEADER_PAGE = LOAD_END;
 // Three upper levels, ten PTs, one optional PHDR copy and all leaves.
 // Sparse layouts spending extra PTs must also fit this budget.
