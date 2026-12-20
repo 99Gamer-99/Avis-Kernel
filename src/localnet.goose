@@ -46,7 +46,7 @@ recursive fn detach(p: u8[:], at: i64) {
 
 fn net_fd() -> i64 {
     for i in FD_CAP {
-        if i >= 3 && handles[i].node == 0 && handles[i].pos == 0 { return i; }
+        if i >= 3 && i < fd_ceiling && handles[i].node == 0 && handles[i].pos == 0 { return i; }
     }
     return -24;
 }

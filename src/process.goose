@@ -3,7 +3,6 @@ import src.vma;
 // One 36 KiB slot per PID in the supervisor workspace. The first 128 bytes
 // hold lifecycle and accounting, then registers, FP, file table, PT indices,
 // and finally up to MAX_FRAMES physical frame addresses. PID zero is never published.
-let TASKS = 16;
 
 let REGS = 128;
 let FP_AT = 304;
@@ -16,6 +15,22 @@ let DEAD = 3;
 var who: i64;
 var family: bool;
 var root_retired: bool;
+
+// Active counters belong to the current PID, never its stale record.
+// A zombie occupies a PID but owns no frames. Single CPU, no switches
+// during admission or allocation.
+fn available_pages(p: const u8[:]) -> i64 {
+    var remaining = pool_pages;
+    if family {
+        for i in TASKS {
+            let at = i*STRIDE;
+            if i != who && (p[at] == RUN || p[at] == WAIT) {
+                remaining -= (elf64(p,at+16)+elf64(p,at+104)+2*elf64(p,at+88)) as i64;
+            }
+        }
+    }
+    return remaining;
+}
 
 fn has_peer(p: const u8[:]) -> bool {
     for i in TASKS {
@@ -200,6 +215,10 @@ fn save_task(s: u8[:], frame: const u64[:]) {
     put64(s,112,page_cap as u64);
     put64(s,120,tick_cap);
     s[97] = spent as u8;
+    short_store(s,98,task_uid);
+    short_store(s,100,task_gid);
+    s[102] = ((USER_TOP-PAGE-STACK_END)/PAGE) as u8;
+    s[103] = (VM_DIR-256) as u8;
     for i in 22 { put64(s,REGS+8*i,frame[i]); }
     proc_save(s[FP_AT]);
     for i in FD_CAP {
@@ -207,6 +226,7 @@ fn save_task(s: u8[:], frame: const u64[:]) {
         put64(s,at,handles[i].node as u64);
         put64(s,at+8,handles[i].pos as u64);
         s[at+17] = disk_flags[i];
+        s[at+20] = handles[i].rights;
         s[at+16] = if handles[i].cloexec { 1 } else { 0 };
     }
     for i in pts.len { s[PT_AT+i] = pts[i]; }
@@ -218,6 +238,9 @@ fn restore_task(s: const u8[:], frame: u64[:]) {
     page_cap = elf64(s,112) as i64;
     tick_cap = elf64(s,120);
     spent = s[97];
+    task_uid = elf16(s,98);
+    task_gid = elf16(s,100);
+    use_layout(s[102],s[103]);
     nframes = elf64(s,16) as i64;
     first_leaf = elf64(s,24) as i64;
     heap_base = elf64(s,32) as i64;
@@ -231,7 +254,7 @@ fn restore_task(s: const u8[:], frame: u64[:]) {
     for i in FD_CAP {
         let at = FILE_AT+24*i;
         disk_flags[i] = s[at+17];
-        handles[i] = Handle { elf64(s,at) as i64, elf64(s,at+8) as i64, s[at+16] != 0 };
+        handles[i] = Handle { elf64(s,at) as i64, elf64(s,at+8) as i64, s[at+16] != 0, s[at+20] };
     }
     for i in pts.len { pts[i] = s[PT_AT+i]; }
     for i in nframes { set_pfn(i,(elf64(s,PFN_AT+i*8) >> 12) as u32); }
@@ -262,6 +285,7 @@ fn fork_process(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], flags: u64, 
     var id = 1;
     while id < TASKS && p[id*STRIDE] != 0 { id += 1; }
     if id == TASKS { return -11; }
+    if id >= pool_tasks || 2*private_pages() > available_pages(p) { return -11; }
     let child = p[id*STRIDE..(id+1)*STRIDE];
     // Inherit both ceilings, but never the parent's consumed CPU time.
     save_task(child,frame);
@@ -457,7 +481,7 @@ fn exec_args(buf: const u8[:], staging: u8[:], argv: u64, env: u64) -> i64 {
                 if ptr == 0 { break; }
                 if i == 16 { return -7; }
                 if ptr >= USER_TOP { return -14; }
-                put64(staging,end,(STACK_END-PAGE+dest) as u64);
+                put64(staging,end,dest as u64);
                 end += 8;
                 var j = 0;
                 while true {
@@ -483,6 +507,7 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     let count = read_path(buf,path);
     if count < 0 { return count; }
     if !disk_boot && fs_count == 0 { return -2; }
+    if media_only { return -13; }
     if ram_boot && !tmp_reserve(buf,states) { return -12; }
     let volume = if ram_boot { buf[TMP_AT..TMP_AT+TMP_PAGES*PAGE] } else { p[DISK_AT..p.len] };
     if disk_boot && !disk_mount(volume) { return -5; }
@@ -504,12 +529,24 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     if aux < 0 { return aux; }
     let s = p[who*STRIDE..(who+1)*STRIDE];
     save_task(s,frame);
-    if file.len > MAX_FILE || prepare_image(file,buf) != 0 {
+    let headroom = available_pages(p)-private_pages();
+    let reason = if file.len > MAX_FILE { 33 } else { prepare_image(file,buf) };
+    var seeds: u64[2] = [0; 2];
+    var layout: u8[2] = [0;2];
+    if reason == 51 || (reason == 0 && !random_pair(seeds)) {
+        restore_task(s,frame);
+        return -11;
+    }
+    if reason != 0 {
         restore_task(s,frame);
         return -8;
     }
     let next = count_tables();
-    if nframes > INITIAL_FRAMES || nframes > page_cap {
+    if !plan_layout(layout) {
+        restore_task(s,frame);
+        return -11;
+    }
+    if nframes > INITIAL_FRAMES || nframes > page_cap || nframes > headroom {
         restore_task(s,frame);
         return -12;
     }
@@ -527,7 +564,14 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     // image only once its replacement is fully materialized.
     if !vm_close(buf,states) { proc_bad = true; }
     map_owned(nframes);
-    construct(file,buf,next,launch);
+    use_layout(layout[0],layout[1]);
+    // Staged strings held offsets until the new stack was committed.
+    for i in aux/8-1 {
+        let at = 8+8*i;
+        let offset = elf64(data,at);
+        if offset != 0 { put64(data,at,STACK_END-PAGE+offset); }
+    }
+    construct(file,buf,next,launch,seeds);
     let stack = buf[(nframes-1)*PAGE..nframes*PAGE];
     // startup recorded the vector position after the variable boot argv.
     let source = startup_aux;

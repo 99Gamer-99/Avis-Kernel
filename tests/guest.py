@@ -66,7 +66,7 @@ def check_fds(trace,serial,fd):
                 sum(int(n) for f,n in writes)==len(payload),repr((fd,writes,payload[:90])))
 
 
-def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu='qemu64',ram=128):
+def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu=boot.CPU,ram=128,relocate=None):
     sym=apps.read_symbols(kernel)
     with TemporaryDirectory(dir='build') as tmp:
         tmp=Path(tmp).resolve()
@@ -95,6 +95,8 @@ def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=No
                     if fd is not None:
                         trace=watcher.communicate(timeout=85 if bulk else 27)[0]
                         require(watcher.returncode==0,trace[-300:])
+                    if relocate is not None:
+                        sym=relocate(vm,sym)
                     regs,rax=boot.wait_idle(vm,sym)
                     boot.check_return(regs,rax,sym,apps.Mismatch)
                     read,low=boot.snapshot(vm,sym,tmp/'snapshot')

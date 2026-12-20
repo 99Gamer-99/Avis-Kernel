@@ -486,7 +486,7 @@ def run(qemu, kernel, files, arg=False, inspect=False, interrupt=False, bad_modu
         work = Path(tmp)
         log, trace = work/"console", work/"trace"
         # Advance the PIT with guest instructions, independent of host load.
-        cpu = "qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-xsave" if callable(inspect) else "qemu64"
+        cpu = boot.CPU + (",-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-xsave" if callable(inspect) else "")
         cmd = [qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", cpu, "-smp", "1",
                "-icount", "shift=5", "-m", "128M", "-nodefaults", "-display", "none",
                "-no-reboot", "-kernel", kernel,

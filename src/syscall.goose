@@ -125,7 +125,7 @@ fn console_stat(buf: u8[:], fd: u64, address: u64) -> i64 {
 fn stack_limit(buf: u8[:], pid: u64, resource: u64, change: u64, out: u64) -> i64 {
     if (pid != 0 && pid != 1) || change != 0 { return -1; }
     if resource != 3 && resource != 7 { return -22; }
-    let amount = if resource == 3 { STACK_PAGES*PAGE } else { if fs_count > 0 { FD_CAP } else { 3 } };
+    let amount = if resource == 3 { STACK_PAGES*PAGE } else { if fs_count > 0 || fd_ceiling < FD_CAP { fd_ceiling } else { 3 } };
     var limits: u8[16] = [0; 16];
     put64(limits, 0, amount as u64);
     put64(limits, 8, amount as u64);
@@ -161,14 +161,15 @@ fn exe_link(buf: const u8[:], dir: u64, path: u64, dest: u64, size: u64) -> i64 
     return -2;
 }
 
-// Without the second sample glibc repeatedly tries clock_gettime. This
-// narrow startup source is predictable. Never use it as a security RNG.
+// Collect the entire sample before copying anything to user memory.
 fn startup_bytes(buf: u8[:], dest: u64, size: u64, flags: u64) -> i64 {
     if size > 16 || flags > 1 { return -22; }
     if size == 0 { return 0; }
     var bytes: u8[16] = [0; 16];
-    put64(bytes, 0, app_seed());
-    put64(bytes, 8, app_seed());
+    var seeds: u64[2] = [0; 2];
+    if !random_pair(seeds) { return -11; }
+    put64(bytes, 0, seeds[0]);
+    put64(bytes, 8, seeds[1]);
     if copy_out(buf, dest, bytes[0..size as i64]) != 0 { return -14; }
     return size as i64;
 }
@@ -198,7 +199,7 @@ fn restrict_pages(buf: u8[:], address: u64, length: u64, prot: u64) -> i64 {
     return 0;
 }
 
-fn move_break(buf: u8[:], states: u8[:], requested: u64) -> i64 {
+fn move_break(buf: u8[:], states: u8[:], requested: u64, available: i64) -> i64 {
     if requested < heap_base as u64 || requested > (heap_base+HEAP_PAGES*PAGE) as u64 ||
        requested > LOAD_END { return heap_end; }
     let target = requested as i64;
@@ -207,7 +208,7 @@ fn move_break(buf: u8[:], states: u8[:], requested: u64) -> i64 {
     let count = nframes+next-old;
     if count > MAX_FRAMES || count*PAGE > buf.len { return heap_end; }
     if next > old {
-        if private_pages()+next-old > page_cap { return heap_end; }
+        if private_pages()+next-old > page_cap || private_pages()+next-old > available { return heap_end; }
         // Allocate all frames before publishing the first new leaf.
         for i in next-old {
             let addr = take_page(states);
@@ -334,7 +335,11 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     var result = -38;
     if number == 39 { result = who+1; }
     else if number == 0x4156 { result = quota(a,b,c); }
-    else if number == 102 || number == 104 || number == 107 || number == 108 { result = 1000; }
+    else if number == 0x4157 { result = fd_limit(a,b); }
+    else if number == 102 || number == 107 { result = task_uid; }
+    else if number == 104 || number == 108 { result = task_gid; }
+    else if number == 105 { result = if a == task_uid as u64 { 0 } else { -1 }; }
+    else if number == 106 { result = if a == task_gid as u64 { 0 } else { -1 }; }
     else if number == 95 { result = creation_mask as i64; creation_mask = a & 511; }
     else if number == 110 { result = procs[who*STRIDE+1]; }
     else if number == 14 { result = signals(buf,a,b,c,d); }
@@ -357,7 +362,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         procs[retry] = 0;
     }
     else if net_port != 0 && (number == 56 || number == 57 || number == 59) { result = -95; }
-    else if disk_boot && (number == 257 || number == 258 || number == 264 || number == 266 ||
+    else if disk_boot && (mode_call(number) || number == 257 || number == 437 || number == 258 || number == 264 || number == 266 ||
         number == 263 || (number == 267 && a >= 3 && a < FD_CAP) || number == 77 ||
         number == 74 || number == 75 || (a >= 3 && (number == 0 || number == 1 ||
         number == 3 || number == 8 || number == 5))) {
@@ -385,21 +390,20 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         if procs[who*STRIDE] == WAIT { return 2; }
     } else if pie && number == 20 {
         result = console_vector(buf,a,b,c);
-    } else if pie && (number == 262 || number == 21) {
-        let len = read_path(buf,if number == 21 { a } else { b });
+    } else if fs_count > 0 && mode_call(number) {
+        result = path_mode(buf,buf[fs_start..fs_start+fs_size],number,a,b,c);
+    } else if pie && number == 262 {
+        let len = read_path(buf,b);
         result = len;
         if len >= 0 {
-            let dir = if number == 21 { 0xffffff9c } else { a };
-            result = resolve_path(buf[fs_start..fs_start+fs_size],dir,len);
+            result = resolve_path(buf[fs_start..fs_start+fs_size],a,len);
             if result >= 0 {
-                if number == 21 {
-                    result = if b == 0 || b == 4 { 0 } else { -13 };
-                } else if d != 0 { result = -22; }
+                if d != 0 { result = -22; }
                 else { result = ro_stat(buf,result,c); }
             }
         }
-    } else if number == 257 && fs_count > 0 {
-        result = ro_open(buf,a,b,c);
+    } else if (number == 257 || number == 437) && fs_count > 0 {
+        result = open_request(buf,buf[fs_start..fs_start+fs_size],number,a,b,c,d);
     } else if number == 0 && a == 0 {
         result = read_keys(buf,b,c);
     } else if number == 0 || number == 3 || number == 8 || (number == 5 && a >= 3) {
@@ -410,13 +414,13 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         result = console_stat(buf, a, b);
     } else if number == 9 {
         // ld.so still passes the legacy MAP_DENYWRITE flag on private loads.
-        result = vm_map(buf,states,a,b,c,if pie { d & ~0x800 } else { d },frame[7],frame[6]);
+        result = vm_map(buf,states,a,b,c,if pie { d & ~0x800 } else { d },frame[7],frame[6],available_pages(procs));
     } else if number == 11 || (number == 10 && vm_owns(a as i64)) {
         result = vm_range(buf,states,a,b,c,number == 11);
     } else if number == 10 {
         result = restrict_pages(buf, a, b, c);
     } else if number == 12 {
-        result = move_break(buf, states, a);
+        result = move_break(buf, states, a,available_pages(procs));
     } else if number == 158 {
         result = fs_control(buf, a, b);
     } else if number == 218 {

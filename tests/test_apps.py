@@ -22,7 +22,7 @@ FAULT = "tests/progs/fault.S"
 
 # Exercise two hard-to-observe states without adding test branches to the kernel.
 WAIT = "result = console_write("
-INIT = "construct(file, buf, next, launch);"
+INIT = "construct(file, buf, next, launch, seeds);"
 FIXTURES = {
     "irq": (SYS, WAIT, "if frame[11] == 257 && hold_ticks() == 0 { return 1; }\n        "+WAIT),
     "heap": (SYS, "map_owned(count);\n        for i in next-old",
@@ -127,11 +127,11 @@ def cases():
     yield "p3-name", "name", IMAGE, "end-begin >=", "end-begin >"
     yield "p3-window-close", "hello", IMAGE, "module_window(0, 0);", ""
     yield "p3-upper-guard", "hello", IMAGE, "index += STACK_PAGES-1;", (
-        "install(buf, STACK_END, index, 6); index += STACK_PAGES-1;")
-    yield "p3-seed", "hello", IMAGE, "PAGE-88, app_seed()", "PAGE-88, 0"
+        "install(buf, STACK_END as i64, index, 6); index += STACK_PAGES-1;")
+    yield "p3-seed", "hello", IMAGE, "PAGE-88, seeds[1]", "PAGE-88, 0"
     for key, offset, value in (
         ("PHENT", 72, "56"), ("RANDOM", 88, "STACK_END-96"), ("HWCAP", 104, "0x07000001"),
-        ("IDs", "120+16*i", "1000"), ("SECURE", 184, "0"), ("CLKTCK", 200, "100"),
+        ("IDs", "120+16*i", "identity as u64"), ("SECURE", 184, "0"), ("CLKTCK", 200, "100"),
         ("EXECFN", 216, "STACK_END-80"), ("NULL", 224, "0"),
     ):
         old = f"aux+{offset}, {value}"
@@ -168,7 +168,7 @@ def cases():
         ("link-dest", "if !user_span(buf, dest, size, true) { return -14; }", "if dest == 0 { return -14; }"),
         ("random-size", "size > 16 || flags > 1 { return -22;", "size > 16 || flags > 1 { return -1;"),
         ("random-flags", " || flags > 1", " || flags > 2"),
-        ("random-result", "bytes, 8, app_seed()", "bytes, 8, 0"),
+        ("random-result", "bytes, 8, seeds[1]", "bytes, 8, 0"),
         ("random-short", "bytes[0..size as i64]", "bytes[0..(((size as i64)+7) & ~7)]"),
         ("random-out", "size as i64]) != 0 { return -14;", "size as i64]) != 0 { return 0;"),
         ("rseq", "result = -38;\n    }", "result = 0;\n    }"),
