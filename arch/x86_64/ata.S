@@ -3,8 +3,18 @@
  * No stack or callee-saved registers used. Poll alternate status for 400ns.
  * The caller only selects this path with the explicit disk boot option. */
 .text
-.macro wait_for value
-    mov $500000,%ecx
+.macro poll_budget
+    mov $8388608,%ecx
+.endm
+.macro wait_for value, fresh=1
+    /* PIT channel 0 reloads at 100 Hz even with IRQ0 masked.
+     * R11D holds the remaining reloads above the previous latched count.
+     * Start above the divisor so the first sample cannot count as a wrap.
+     * The independent poll cap also bounds a missing or frozen timer. */
+    mov $((4 << 16) | 0xffff),%r11d
+    .if \fresh
+    poll_budget
+    .endif
 .Lpoll\@:
     inb %dx,%al
     test $0x80,%al
@@ -15,6 +25,22 @@
     cmp $\value,%al
     je .Lready\@
 .Lmore\@:
+    test $255,%ecx
+    jnz .Lnext\@
+    xor %eax,%eax
+    out %al,$0x43
+    in $0x40,%al
+    mov %al,%ah
+    in $0x40,%al
+    xchg %ah,%al
+    cmp %r11w,%ax
+    jbe .Lsave\@
+    sub $0x10000,%r11d
+    cmp $0x10000,%r11d
+    jb .Lerror
+.Lsave\@:
+    mov %ax,%r11w
+.Lnext\@:
     loop .Lpoll\@
     jmp .Lerror
 .Lready\@:
@@ -31,11 +57,13 @@
 .bss
 .balign 8
 ata_limit: .quad 0
+ata_multiple: .byte 0
 .text
 .globl ata_identify
 .type ata_identify,@function
 ata_identify:
     movq $0,ata_limit(%rip)
+    movb $0,ata_multiple(%rip)
     mov %rdi,%r8
     mov $0x3f6,%dx
     mov $2,%al
@@ -78,6 +106,15 @@ ata_identify:
     cmp 200(%r8),%rax
     jne .Lerror
 6:  mov %rax,ata_limit(%rip)
+    /* Only use the already enabled 16-sector mode. Do not reconfigure
+     * a drive. The small/legacy formats keep their per-sector transfers. */
+    cmp $578,%rax
+    jbe .Lidentified
+    cmpb $16,94(%r8)
+    jb .Lidentified
+    cmpw $0x0110,118(%r8)
+    sete ata_multiple(%rip)
+.Lidentified:
     ret
 .size ata_identify,.-ata_identify
 
@@ -121,21 +158,56 @@ ata_io:
     test %r8,%r8
     jz 1f
     mov $0x30,%al
-1:  outb %al,%dx
+1:  cmpb $1,ata_multiple(%rip)
+    jne .Lsend
+    test $15,%r9b
+    jnz .Lsend
+    /* Port registers already contain the full LBA28. Bit 31 is local. */
+    bts $31,%r10d
+    mov $0xc4,%al
+    test %r8,%r8
+    jz .Lsend
+    mov $0xc5,%al
+.Lsend:
+    outb %al,%dx
+    /* Bound busy polling across up to 4 KiB of PIO, not just one DRQ.
+     * Each wait still gets its own PIT deadline. Keep the unused string
+     * pointer as the remaining poll budget across REP. */
+6:  poll_budget
 2:  settle
-    wait_for 0x48
+    wait_for 0x48, 0
     mov $0x1f0,%dx
-    /* PIIX IDE dword PIO, still exactly 512 bytes per DRQ. */
+    test %r8,%r8
+    cmovz %rcx,%rsi
+    cmovnz %rcx,%rdi
+    test %r10d,%r10d
+    js .Lmultiple
     mov $128,%ecx
+    jmp .Ltransfer
+.Lmultiple:
+    mov $2048,%ecx
+.Ltransfer:
     test %r8,%r8
     jnz 3f
     rep insl
+    mov %esi,%ecx
     jmp 4f
 3:  rep outsl
-4:  dec %r9d
+    mov %edi,%ecx
+4:  test %r10d,%r10d
+    jns .Lsingle
+    /* One readiness deadline covers the entire 8 KiB block. */
+    sub $16,%r9d
+    jz 7f
+    jmp 6b
+.Lsingle:
+    dec %r9d
+    jz 7f
+    test $7,%r9b
     jnz 2b
-    settle
-    wait_for 0x40
+    jmp 6b
+7:  settle
+    wait_for 0x40, 0
     test %r8,%r8
     jz 5f
     mov $0xe7,%al

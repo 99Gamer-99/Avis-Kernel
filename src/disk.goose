@@ -341,7 +341,7 @@ fn path_mode(buf: const u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64) -> 
     if (query && bits > 7) || (!query && bits > 511) { return -22; }
     let len = read_path(buf,if relative { b } else { a });
     if len < 0 { return len; }
-    if ram_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
+    if ram_boot && !console_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
        elf32(pathbuf,0) == 0x67616d69 && pathbuf[4] == 'e' {
         if !query { return -30; }
         return if bits == 0 || bits == 4 { 0 } else { -13 };
@@ -458,6 +458,17 @@ fn disk_change(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64,
         } else {
             let to = disk_name(buf,data,c,d,name,0);
             if to < 0 { return to; }
+            // The resolved parent can point back into the source through
+            // '..' or a link. Reject the move before changing either node.
+            if item.kind == 2 {
+                var ancestor = to;
+                for step in disk_count() {
+                    if ancestor == 0 { break; }
+                    if ancestor == id { return -22; }
+                    ancestor = nodes[ancestor].parent;
+                }
+                if ancestor != 0 { return -5; }
+            }
             let dest = lookup(data,to,name[1..1+(name[0] as i64)],disk_count());
             if dest == id { return 0; }
             if dest >= 0 {
@@ -520,7 +531,7 @@ fn disk_open(buf: u8[:], data: u8[:], dir: u64, path: u64, flags: u64, mode: u64
     if fd == fd_ceiling { return -24; }
     let len = read_path(buf,path);
     if len < 0 { return len; }
-    if ram_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
+    if ram_boot && !console_boot && (dir == 0xffffff9c || dir == ~99) && len == 5 &&
        elf32(pathbuf,0) == 0x67616d69 && pathbuf[4] == 'e' {
         if (flags & ~0x80000) != 0 { return -30; }
         handles[fd] = Handle { 34,0,(flags & 0x80000) != 0,FD_READ };
@@ -571,7 +582,10 @@ fn open_request(buf: u8[:], data: u8[:], op: u64, dir: u64, path: u64, c: u64, d
         if (policy & ~28) != 0 || (policy & 24) == 24 { return -22; }
         if mode > 511 || (mode != 0 && (flags & 64) == 0) { return -22; }
     }
-    if media_only && (flags & 0x643) != 0 { return -30; }
+    if (flags & 0x643) != 0 {
+        if (task_allow & 2) == 0 { return -1; }
+        if media_only || (console_boot && fs_boot) { return -30; }
+    }
     policy |= flags & NOFOLLOW;
     flags &= ~NOFOLLOW;
     if disk_boot { return disk_open(buf,data,dir,path,flags,mode,policy); }
@@ -581,6 +595,7 @@ fn open_request(buf: u8[:], data: u8[:], op: u64, dir: u64, path: u64, c: u64, d
 fn disk_call(buf: u8[:], data: u8[:], op: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
     if op == 3 { return ro_io(buf,op,a,b,c); }
     if !disk_mount(data) { return -5; }
+    if op == 217 { return dir_read(buf,data,a,b,c); }
     if mode_call(op) { return path_mode(buf,data,op,a,b,c); }
     if op == 257 || op == 437 { return open_request(buf,data,op,a,b,c,d); }
     // Explicit allowlist: read, fstat, seek, flush (no-op), readlinkat.

@@ -316,7 +316,13 @@ def check_records(matrix):
                         "../arch/x86_64/interrupts.S", "../arch/x86_64/spaces.S", "TESTING.md"}
             if phase != "1 ve 3" or status != "uygulandı" or not required.issubset(links):
                 raise ValueError("Missing CPU protection evidence or wrong status")
-        elif i in (19, 20, 23, 28):
+        elif i == 23:
+            required = {"../tests/apps.py", "../tests/libc.py", "../tests/test_apps.py",
+                        "../src/loader.goose", "../tests/quotas.py", "../tests/resources.py",
+                        "../tests/progs/resources.c", "../tests/rights.py"}
+            if phase != "2" or status != "uygulandı" or not required.issubset(links):
+                raise ValueError("Missing resource limits evidence or wrong status")
+        elif i in (19, 20, 28):
             if phase != "2" or status != "kısmen" or not {"../tests/apps.py", "../tests/libc.py"}.issubset(links):
                 raise ValueError(f"Expected bounded ELF/syscall evidence for {i}")
         elif i == 21:
@@ -388,15 +394,18 @@ def documentation():
                                 "../tests/library.py", "../tests/progs/dyn-map.c")),
         (21, "descriptor authority", ("../src/files.goose", "../tests/rights.py", "../tests/progs/rights.c")),
         (22, "identity", ("../src/application.goose", "../tests/identity.py", "../tests/progs/identity.c")),
+        (23, "resource limits", ("../tests/apps.py", "../tests/libc.py", "../tests/test_apps.py",
+                                 "../src/loader.goose", "../tests/quotas.py", "../tests/resources.py",
+                                 "../tests/progs/resources.c", "../tests/rights.py")),
         (32, "permissions", ("../src/disk.goose", "../tests/permissions.py", "../tests/progs/permissions.c")),
         (34, "media", ("../src/disk.goose", "../tests/media.py", "../tests/progs/media.c")),
         (33, "paths", ("../src/files.goose", "../tests/paths.py", "../tests/progs/paths.c")),
     ):
-        common = () if number in (13,18,35) else ("../tests/disk.py", "../tests/fileio.py")
+        common = () if number in (13,18,23,35) else ("../tests/disk.py", "../tests/fileio.py")
         for ref in (*common, *refs):
             rows = matrix.splitlines()
             row = next(i for i, line in enumerate(rows) if line.startswith(f"| {number} |"))
-            rows[row] = rows[row].replace(ref, "../tests/apps.py")
+            rows[row] = rows[row].replace(ref, "../tests/boot.py" if number == 23 else "../tests/apps.py")
             try:
                 check_records("\n".join(rows))
             except ValueError as error:

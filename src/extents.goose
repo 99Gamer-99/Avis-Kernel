@@ -117,16 +117,19 @@ fn write_snapshot(buf: const u8[:], data: u8[:], id: i64, pos: i64, src: i64, le
                 for x in n*BLOCK-size { batch[size+x] = 0; }
             } else {
                 let keep = smaller(smaller(old.size,size)-at,n*BLOCK);
-                if keep > 0 && ata_io(batch[0],0,active_bank*bank_size+old.offset/BLOCK+i,sectors(keep)) != 0 {
+                let lo = if at > pos { at } else { pos };
+                let hi = if id == j+1 { smaller(at+n*BLOCK,pos+len) } else { at };
+                // Skip old sectors only when every retained byte is replaced.
+                // A failed patch aborts publication before this batch is sent.
+                let covered = lo == at && hi >= at+keep;
+                if keep > 0 && !covered &&
+                   ata_io(batch[0],0,active_bank*bank_size+old.offset/BLOCK+i,sectors(keep)) != 0 {
                     return false;
                 }
-                let valid = if keep > 0 { keep } else { 0 };
+                var valid = if keep > 0 { keep } else { 0 };
+                if lo <= at+valid && hi > at+valid { valid = hi-at; }
                 for x in n*BLOCK-valid { batch[valid+x] = 0; }
-                if id == j+1 {
-                    let lo = if at > pos { at } else { pos };
-                    let hi = smaller(at+n*BLOCK,pos+len);
-                    if hi > lo && !patch_extent(buf,batch,lo-at,src+(lo-pos),hi-lo) { return false; }
-                }
+                if hi > lo && !patch_extent(buf,batch,lo-at,src+(lo-pos),hi-lo) { return false; }
             }
             checksum = crc_more(checksum,batch[0..n*BLOCK]);
             if ata_io(batch[0],1,start+first+i,n) != 0 { return false; }
