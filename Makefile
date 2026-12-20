@@ -14,7 +14,7 @@ CFLAGS := -m64 -std=gnu11 -Os -ffreestanding -fstack-protector-all -mstack-prote
 .DELETE_ON_ERROR:
 
 .PHONY: all clean check boot-test abi-test fault-test memory-test security-test app-test test
-all: avis-kernel
+all: avis-kernel build/avis-aslr
 
 build:
 	mkdir -p $@
@@ -36,6 +36,12 @@ build/%.o: $(ARCH)/%.S Makefile | build
 
 avis-kernel: $(OBJECTS) $(ARCH)/kernel.ld
 	$(LD) $(LDFLAGS) $(OBJECTS) -o $@
+
+.PHONY: aslr
+aslr: build/avis-aslr
+build/avis-aslr: build/relocate.o $(OBJECTS) $(ARCH)/kernel.ld $(ARCH)/relocate.py
+	$(LD) $(LDFLAGS) --emit-relocs build/relocate.o $(OBJECTS) -o build/slide.elf
+	python3 -B $(ARCH)/relocate.py build/slide.elf $@
 
 build/abi-test: $(ARCH_OBJECTS) build/abi_test.o $(ARCH)/kernel.ld
 	$(LD) $(LDFLAGS) $(ARCH_OBJECTS) build/abi_test.o -o $@
@@ -69,7 +75,25 @@ app-test: build/hello-libc build/libc-contract build/brk-limit build/fp $(FAULT_
 	python3 -B tests/size_limits.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/test_apps.py $(abspath $(GOOSE)) $(QEMU)
 
-test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test
+test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test entropy-test rights-test identity-test permissions-test paths-test media-test aslr-test protection-test library-test resources-test
+
+.PHONY: resources-test
+resources-test: avis-kernel build/resources build/hello-static
+	python3 -B tests/resources.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: library-test
+library-test: avis-kernel build/avis-aslr build/dyn-map build/hello-static
+	python3 -B tests/library.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: protection-test
+protection-test: avis-kernel build/hello-static
+	python3 -B tests/protection.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: aslr-test
+aslr-test: build/avis-aslr build/slides build/hello-static build/hello-dyn
+	python3 tests/check_elf.py build/avis-aslr
+	python3 tests/test_check_elf.py build/avis-aslr
+	python3 -B tests/slides.py $(abspath $(GOOSE)) $(QEMU)
 
 .PHONY: read-test mmap-test
 .NOTPARALLEL: test
@@ -94,7 +118,7 @@ dynamic-probe: build/dyn-fork avis-kernel build/hello-static build/hello-dyn bui
 build/hello-dyn build/dyn-fork: build/%: tests/progs/%.c Makefile | build
 	$(CC) -O1 $< -o $@
 
-build/hello-math: tests/progs/hello-math.c Makefile | build
+build/dyn-map build/hello-math: build/%: tests/progs/%.c Makefile | build
 	$(CC) -O1 $< -lm -o $@
 
 .PHONY: net-test
@@ -112,6 +136,30 @@ disk-test: build/large-elf build/disk-large build/hello-libc build/disk-wide bui
 	python3 -B tests/wide.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/disk.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/large.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: media-test
+media-test: avis-kernel build/media build/hello-static build/hello-dyn
+	python3 -B tests/media.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: paths-test
+paths-test: avis-kernel build/paths build/hello-static
+	python3 -B tests/paths.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: permissions-test
+permissions-test: avis-kernel build/permissions build/hello-static
+	python3 -B tests/permissions.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: identity-test
+identity-test: avis-kernel build/identity build/hello-static
+	python3 -B tests/identity.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: rights-test
+rights-test: avis-kernel build/rights build/hello-static
+	python3 -B tests/rights.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: entropy-test
+entropy-test: avis-kernel build/entropy build/hello-static build/hello-dyn build/libc-contract
+	python3 -B tests/entropy.py $(abspath $(GOOSE)) $(QEMU)
 
 .PHONY: quota-test
 quota-test: build/quota build/hello-static build/SPIN avis-kernel

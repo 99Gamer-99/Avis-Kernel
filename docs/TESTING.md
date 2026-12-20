@@ -5,7 +5,7 @@ Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlana
 Windows hedefi seçili programlar, tüm Windows değil.
 
 Proje kökünde `make clean && make && make test` çalıştırın. Son komut aşağıdaki
-yedi kontrolün ardından on ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
+yedi kontrolün ardından on beş ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
 ve hangi çağrıda hangi yazmaçların korunacağını gösterir.
 
 ## Kısa özet
@@ -33,7 +33,7 @@ Python 3.14.10 ve Goose `a8de9df` (çalışma zamanı `07e5b04d5a0e`).
 Statik libc ve heap küçültme ölçümlerinde işlemci ayrıca aşağıda açıklanan
 SSE2 profiliyle sınırlandırılır.
 
-`-machine pc-i440fx-11.1,accel=tcg -cpu qemu64 -smp 1 -icount shift=5 -nodefaults -display none -no-reboot`
+`-machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap -smp 1 -icount shift=5 -nodefaults -display none -no-reboot`
 
 `-icount shift=5` yürütülen konuk komutlarına göre sanal saati ilerletir.
 GDB duruşunda konuk çalışmaz. Bir zamanlayıcı kesmesinin her açılışta
@@ -149,6 +149,11 @@ duruşunda işlemci bellek kopyası alınana kadar bekler. `RAX` ve `RSP`
 ayrı sayılar olarak denetlenir. Hata halinde ilk ham yazmaç yanıtı
 ve bozma ya da geri alma evresi kaydedilir. `return-rax` imzanın bir bitini
 değiştirir. `return-rsp` doğru imzayı tutup yığını 8 bayt kaydırır.
+Bozma komutu kod bölümünü bir sayfa sınırının ötesine taşıyabilir.
+[Karşılaştırıcı](../tests/variants.py), QEMU başlamadan önce beklenen
+iki adresi [bozuk ikilinin kendi simgesinden](../tests/disk.py) hesaplar.
+Hata metni ve 8 bayt fark birebir eşleşmelidir. Geri almada ikilinin tamamı
+yeniden ilk derlemeyle karşılaştırılır.
 
 COM1 günlüğünün ilk bölümü `AVIS`, ardından `A=1`, `B=1` sırasıyla beş tur ve
 `FINAL A=5 B=5 CANARY OK` içermelidir. Eksik, fazladan veya tekrarlanan bir
@@ -570,11 +575,11 @@ yalnız 1’e sekiz bayt yazılır ve 2’ye yazma yoktur.
 Avis’te karakter aygıtı nedeniyle ek `ioctl` görülür. `ioctl` ve `rseq`
 ENOSYS, `readlinkat` ENOENT ile sonuçlanır. `getrandom` ENOSYS denemesinde
 glibc `clock_gettime` çağrısını yineleyip süre sınırına ulaştı. Bu yüzden
-0..16 baytlık, kriptografik olmayan TSC örnekleri sağlanır.
+0..16 baytlık istekler desteklenir. RDRAND arızasında EAGAIN döner.
 
 Statik glibc arşivi AVX dahil farklı işlemciler için alternatifler taşır.
 Bu nedenle ikilinin tümü için SSE2 sınırı ileri sürülmez. Gerçek konuk
-koşusunda `-cpu qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-xsave`
+koşusunda `-cpu qemu64,+rdrand,+smep,+smap,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,-xsave`
 seçilir. QEMU `-d int,in_asm` izindeki kullanıcı bloklarında XMM komutları
 izin listesiyle karşılaştırılır, AVX ve YMM/ZMM reddedilir. Çekirdek,
 `fp` ve `libc-contract` ayrıca `objdump` ile sınanır. Çekirdek kaydı
@@ -761,7 +766,7 @@ teslimine eklenmez.
 
 ### Taban değişimi ve dinamik yürütme
 
-`make dynamic-probe` QEMU'da `-cpu qemu64,+rdrand` ile aynı PIE'yi
+`make dynamic-probe` QEMU'da `-cpu qemu64,+rdrand,+smep,+smap` ile aynı PIE'yi
 ayrı açılışlarda çalıştırır. GDB ilk kullanıcı dönüşünde AT_PHDR, AT_BASE,
 AT_ENTRY ve AT_RANDOM dahil yardımcı vektörü okur. En çok dört açılış
 içinde hem program hem yorumlayıcı için iki farklı taban ve aynı çıktı
@@ -822,14 +827,14 @@ bayraklarına `-Werror -Wall -Wextra` ekler. AppRun için `gcc -c tests/appimage
 kendi sınama dosyasını ve 376 baytlık ELF’i oluşturur.
 
 [QMP koşucusu](../tests/guest.py) için ortak seçenekler
-`-machine pc-i440fx-11.1,accel=tcg -cpu qemu64 -smp 1 -m 128M -nodefaults -display none -no-reboot -icount shift=5`
+`-machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap -smp 1 -m 128M -nodefaults -display none -no-reboot -icount shift=5`
 ve `-kernel avis-kernel -append avis-run -initrd build/program,build/program`.
 Test moduna göre modüller, argümanlar ve `-icount` değeri değişir.
 
 | Sanal saat | Kullanıldığı deneyler |
 | --- | --- |
 | `shift=0` | AD02 (`wide.img`), AD03, yazma kesintisi ve yeniden açılış (`private.img`), normal `avis-run fs arg` kipindeki dinamik çocuk (`dyn-fork`), `mmap-test`, `proc-contract` ve virtio-net |
-| `shift=1` | Ayrı `avis-run dyn` kipindeki PIE (`-cpu qemu64,+rdrand`), `adopt`, `net-contract` ve `net-pair` |
+| `shift=1` | Ayrı `avis-run dyn` kipindeki PIE (`-cpu qemu64,+rdrand,+smep,+smap`), `adopt`, `net-contract` ve `net-pair` |
 | `shift=2` | AD01, `fork-map`, geniş AppImage örnekleri ve çıkarılan dosyaların karşılaştırılması |
 | `shift=3` | `net-echo`, kapalı yerel port 42, klavye ve `rotation` zamanlama deneyi |
 | `shift=4` | `rotation` zamanlama deneyi |
@@ -857,6 +862,85 @@ Seri başlıklar ve çekirdek çıkış kayıtları program çıktısına dahil 
 | [appimage-test](../tests/test_package.py) | 0/42/7/132, 27+12 ret, geniş zlib ve XZ paketleri, RAM temizliği | 24 |
 | [disk-tools-test](../tests/disk_tools.py) | Çevrimdışı aktarım ve durum, var olan hedef, CRC, doğrulama ve üç kesinti | 13 |
 | [quota-test](../tests/quotas.py) | Kabul, mmap, brk, fork, execve, süre, yetim ve yeniden kullanım | 15 |
+| [entropy-test](../tests/entropy.py) | RDRAND, açılış, PIE, AT_RANDOM, getrandom ve execve | 8 |
+| [rights-test](../tests/rights.py) | Açık dosya ve dizin hakları, düşürme, ret ve süreç geçişi | 16 |
+| [identity-test](../tests/identity.py) | Kullanıcı ve grup seçimi, miras, kimlik değişimi reddi ve disk sahipliği | 14 |
+| [permissions-test](../tests/permissions.py) | Üç izin sınıfı, kip sorgusu ve değişikliği, kalıcılık | 13 |
+| [paths-test](../tests/paths.py) | openat2 dizin sınırı, bağlantı izleme, yapı boyutu ve izin kontrolü | 15 |
+| [media-test](../tests/media.py) | Salt okuma, yürütme reddi, imaj boyu, üstveri ve kurtarma | 16 |
+| [aslr-test](../tests/slides.py) | Altı açılışta üç adres, sayfa izinleri, PIE ve erken retler | 3 |
+| [protection-test](../tests/protection.py) | NX, SMEP ve SMAP olmadan erken ret, üç koruma hatası ve AC denetimi | 6 |
+| [library-test](../tests/library.py) | Gerçek libm, ELF sınırları, koruma ve yeni taban seçimi | 16 |
+| [resources-test](../tests/resources.py) | Ortak bellek, süreç sayısı, dosya ve soket yuvaları | 14 |
+
+`make resources-test` [konuk programını](../tests/progs/resources.c) aynı ailede
+350 + 350 sayfada çalıştırır. 351 + 351 için çocuk açılmaz. Üst süreç
+beklerken çocuk bir sayfa daha alamaz. Çıkıştan sonra üst süreç 700 sayfayı
+kullanır. 376 sayfalık çalışan bir programın 24 sayfalık başka bir programa
+geçişi 399 sayfada reddedilir, 400’de kabul edilir. İki süreç yuvası ve
+dört tanıtıcı sınırları `fork` ve `execve` sonrasında da sınanır. Dolu
+masada başarısız oluşturma ve kısaltma sonrası AD01, AD02 ve AD03 baytları karşılaştırılır.
+Her başarılı aile denemesinin ardından ikinci programın çıktısı, canlı
+çerçeveler ve geçici eşlemeler denetlenir.
+
+`make library-test` iki imajda beşer kez [dinamik konuğu](../tests/progs/dyn-map.c)
+açar. Ana PIE, ld.so ve libm konumları değişmelidir. Konuk 14 geçersiz
+dosyada önceki iki sayfanın içeriğini, izni düşürüp yeniden yükseltme
+reddini, çocuğu ve özel RX eşlemesini sınar. Ardından hello-static çalışır.
+
+`make protection-test` normal kullanıcı programını iki kez çalıştırır.
+NX, SMEP ve SMAP eksikliği sırasıyla 0xe401, 0xe418 ve 0xe419 koduyla
+sayfalama öncesi durmalıdır. CPL0 kullanıcı kodu yürütürken, veri okurken
+ve yazarken 14 numaralı hata, sırasıyla 17, 1 ve 3 hata kodları, doğru
+CR2 ve kapalı AC gerekir. Ayrı kopyalarda kesme girişinde ve sayaç okuması
+bittiğinde AC temizliği ile normal sayaç erişimi sınanır.
+
+`make aslr-test` [konuk programında](../tests/progs/slides.c) alt ve üst
+koruma sayfalarını, sabit eşleme sınırlarını, fork ve iki execve sonucunu
+sınar. QMP durdurulan işlemcinin gerçek adresini ve 512 sayfanın izinlerini
+okur. Kaynak eksikse veya beş geçersiz tablo denemesinde tam hata adresi ve
+kodu gerekir. Zaman aşımı başarısızlıktır. Üç taban tek tek sabitlenir.
+
+`make media-test` [statik okuyucuyu](../tests/progs/media.c) AVFS, AD01,
+AD02 ve AD03 ile sınar. Konukta hem ebeveyn hem çocuk okur. Yazma, kip,
+yol, yürütme ve bellek izinlerinin ret kodları, ikinci programın çıktısı ve
+diskin tüm baytları kontrol edilir. İmaj QEMU'da yazılabilir bırakılır.
+Bozuk kayıt, döngü, yüksek tahsis biti, çakışan sektör, hatalı CRC,
+kurtarma ve 65.602 sektör sınırının iki tarafı ayrı ayrı sınanır.
+
+`make paths-test` [konukta](../tests/progs/paths.c) aynı adlı iki farklı
+dosyanın baytlarını ayırt eder. Üst dizin adımları, mutlak ve göreli
+bağlantılar, iki sayfaya yayılan açma seçenekleri ve tanıtıcı hakları
+AVFS ve AD01 üzerinde sınanır. Oluşturma ve kesme istekleri sonrasında
+AD01 imajı bağımsız üretilen 4096 baytla karşılaştırılır.
+
+`make permissions-test` [konukta](../tests/progs/permissions.c) üç erişim
+sınıfını sekizer kip ve sekizer istekle sınar. 192 sorgu, 72 açma ve 24
+yürütme denemesinde beklenen izinler ayrı ayrı aranır. Yürütme izni olan
+sekiz baytlık örneklerde ENOEXEC, izinsizlerde EACCES gerekir. AD01, AD02
+ve AD03 için 0644, 0000 ve 0641 geçişinden sonra yeniden açılış ve ham
+imaj karşılaştırması yapılır. AVFS, RAM dizini ve paket imajı ayrıca sınanır.
+
+`make identity-test` [konukta](../tests/progs/identity.c) uç değerleri, gerçek
+ve etkin kimlikleri, ELF başlangıç değerlerini, `fork`, başarısız ve başarılı
+`execve` ile dosya oluşturma maskesini sınar. Geçersiz açılış girdilerinde
+`0xe605` beklenir. Aynı AD01 imajında birinci kullanıcı 0640 ile dosya
+oluşturur. İkincisi yalnız okur. Başka bir gruptaki üçüncü kullanıcı yeniden
+açılışta okuyamaz. Konuk sonrasında tüm 4096 bayt karşılaştırılır.
+
+`make rights-test` [konukta](../tests/progs/rights.c) sekiz hakkın verilmesini,
+bırakılmasını, yeniden istenmesini ve hak kaybı sonrasındaki ret yollarını
+sınar. Disk baytları, kullanıcı tamponu, dosya konumu ve boyutu karşılaştırılır.
+AVFS üzerinde çocuğun hakları, başarısız ve başarılı `execve` ile CLOEXEC,
+RAM imajında salt okuma hakkının düşürülmesi denenir. Her konuktan sonra
+sağlam bir program çalışmalı, bütün çerçeve ve eşlemeler bırakılmalıdır.
+
+`make entropy-test` özelliği kapalı işlemcide tam olarak `0xe402` bekler.
+[Konuk](../tests/progs/entropy.S) gerçek veriyi yazdırmadan yeni örnekleri,
+sayfa sınırını, eksik ikinci sayfayı, arızada tamponun korunmasını ve eski
+programın çalışmaya devam ettiğini denetler. Geçici kopyalar taşıma bayrağı
+kapalıyken dolu yazmaç, son denemede iyileşme, takılı üreteç, yükleme,
+PIE seçimi, iki ayrı sözcükte çağrı hatası ve execve dönüşünü sınar.
 
 Klavye deneyinde GDB her stdin okuması için bir işaret bırakır.
 Bu anda sanal işlemci hâlâ durmuş olabilir. Sınayıcı tuş göndermeden
@@ -864,8 +948,10 @@ Bu anda sanal işlemci hâlâ durmuş olabilir. Sınayıcı tuş göndermeden
 olmasını da bekler. Böylece gecikmiş bir devam komutu ilk tuşun
 kaybolmasına yol açmaz. Beklenen COM1 ve VGA metinleri aynen aranır.
 
-İlk yedi hedefteki 269 deneye 230 deney eklenir. Toplam 499 bozmanın
-432’sinde geri dönüş de sınanır. [Ayrı derleme](../tests/variants.py)
+İlk yedi hedefteki 269 deneye 351 deney eklenir. Tanımlı 620 bozmanın
+553’ünde geri dönüş de sınanır. Son tam başarılı koşu aile kotalarından
+önceki 606 bozmayı kapsadı. Aile kotalarına ait 14 ek bozma yalnız
+hedefli koşuda doğrulandı. [Ayrı derleme](../tests/variants.py)
 değiştirilen kopyada hedeflenen hata ile 1, geri alınca 0 ister. Disk komut
 uzunluğu, nIEN, i8042 zaman aşımı ve CR3 için bağlanmış makine kodu da
 okunur. AppImage denemelerinde geçici kullanıcı programı derlenir.

@@ -28,16 +28,18 @@ Her iki sistemde de çıktı `4d657268616261`, çıkış sırasıyla 0 ve 42’d
 | `hello-libc 42` | `4d6572686162610a` / boş / 42 | `4d6572686162610a` / boş / 42 |
 
 Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
-`getrandom` bu sürümde öngörülebilir. Güvenlik amaçlı kullanılmamalıdır.
+`getrandom` 0–16 bayt ile 0 ve 1 bayraklarını destekler. Kaynak arızasında
+`EAGAIN` döner. [RDRAND destekli CPU](THREAT_MODEL.md) gerekir.
 
 ## Dosya örnekleri
 
 | Uygulama | Sürüm | Grup | Durum | Eksik işlev | Kanıt |
 | --- | --- | --- | --- | --- | --- |
-| hello-read | 1 | konsol | çalışıyor | Salt okunur AVFS, 1024 bayt yol, süreç başına 32 tanıtıcı | [İki yükleme ve hatalar](../tests/fileio.py) |
+| hello-read | 1 | konsol | çalışıyor | Salt okunur AVFS, 1024 bayt yol, süreç başına en çok 32 tanıtıcı | [İki yükleme ve hatalar](../tests/fileio.py) |
 
 | Program | Sürüm | Grup | Durum | Sınır | Kanıt |
 | --- | --- | --- | --- | --- | --- |
+| slides | 1 | bellek | çalışıyor | Taşınan Multiboot imajı, fork ve execve, iki sınır | [Yerleşimler](../tests/slides.py) |
 | mmap-test | 1 | bellek | çalışıyor | 4096 sayfa, 16 MiB | [İki koşu](../tests/vm.py) |
 | mmap-file | 1 | bellek | çalışıyor | Salt okunur AVFS | [İki koşu](../tests/vm.py) |
 
@@ -55,6 +57,7 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | net-echo | 1 | ağ | kısmen | 127.0.0.1 üzerinde dört baytlık akış ve datagram. Sekiz uç, tek bekleyen bağlantı | [İki koşu](../tests/network.py) |
 | net-http | 1 | ağ | kısmen | 1 MiB GET ve kapalı port 111 eşleşti. Bu büyük aktarım sıralı | [Yerel sunucu](../tests/network.py) |
 | net-udp | 1 | ağ | çalışıyor | Bağlı soket, 9 bayt yankı, yalnız QEMU ağ geçidi ve deney portu | [İki koşu](../tests/network.py) |
+| dyn-map | 1 | dinamik | çalışıyor | PIE, ld.so ve libm, özel RX sayfalar ve mprotect sınırı | [Kitaplıklar](../tests/library.py) |
 | hello-dyn | 1 | dinamik | çalışıyor | Gerçek ld.so ve libc, 8 bayt ve 0/42, değişken PIE tabanı | [İki koşu](../tests/dynamic.py) |
 | hello-math | 1 | dinamik | çalışıyor | Aynı profil, ek libm, 7 bayt ve 0/42 | [İki koşu](../tests/dynamic.py) |
 | hw-input | 1 | donanım | çalışıyor | QEMU standart VGA ve PS/2, ASCII, tek satır | [QMP ve Linux](../tests/hardware.py) |
@@ -71,6 +74,11 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | libc AppRun | 2 | AppImage | kısmen | Kendi Type 2 paketimizde 856.664 baytlık çalıştırılabilir dosya. Girdi ve tek dosya 2 MiB, toplam 4 MiB | [İki yürütme](../tests/test_package.py) |
 | avis_disk | 1 | ana sistem | çalışıyor | Çevrimdışı AD01 ve AD02 aktarımı, üç biçimde durum ve bütünlük. AD01 içerik CRC'si yok | [Komutlar](DISK_TOOLS.md) · [Kesinti](../tests/disk_tools.py) |
 | quota | 1 | süreç | çalışıyor | Avis'e özel 0x4156. Sayfa ve PIT kesmesi cinsinden süreç başına sınır, ayrıca aile başına 100 kesme | [Kota sınamaları](../tests/quotas.py) |
+| rights | 1 | dosya | çalışıyor | Avis'e özel 0x4157. Açık dosya ve dizinde sekiz hak | [Yetki kaybı ve retler](../tests/rights.py) |
+| identity | 1 | süreç | çalışıyor | Önyükleyici tarafından seçilen kullanıcı ve birincil grup. Ek grup yok | [Kimlik ve disk](../tests/identity.py) |
+| permissions | 1 | dosya | çalışıyor | access, faccessat, chmod ve fchmodat. Özel kip bitleri ve kök kipi değişikliği reddedilir | [Erişim ve kalıcılık](../tests/permissions.py) |
+| media | 1 | dosya | çalışıyor | Statik okuyucu, RO ve çalıştırma reddi, AVFS ve AD01–03 | [Ortam](../tests/media.py) |
+| paths | 1 | dosya | çalışıyor | openat2 v0, BENEATH, IN_ROOT, NO_SYMLINKS ve O_NOFOLLOW | [Dizin sınırları](../tests/paths.py) |
 
 Tüm satırların kapsamı [çalışma durumunda](IMPLEMENTATION_STATUS.md)
 belirtilen tek işlemcili QEMU profilidir. Konuk doğrudan ana sistemin dosya

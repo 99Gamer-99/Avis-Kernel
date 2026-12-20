@@ -128,7 +128,7 @@ alır ve RAX üzerinden seçilen bağlamın RSP’sini verir. Test girişleri ya
 | `user_dispatch` | Yok | Yok | Tüm genel yazmaçlar ve RSP | Normal | INT 49 ile açılış dönüşünü saklar, kullanıcı olayı sonrası geri döner |
 | `user_code` | RDI yuva, R13 deney numarası | Çağrıya dönmez | Yok | Özel RSP 16’ya hizalı | Veri ve yığın sıfırlarını sınar, INT 128 ile ara değer veya çıkış bildirir |
 | `module_window` | RDI ilk fiziksel bayt, RSI hariç son veya kapatmak için 0 | Yok | Kalıcı | Normal | IF=0, çekirdek PD[144–152] altında doğrulanmış RAM sayfalarını RO/NX eşler veya kaldırır, CR3 yeniler |
-| `app_seed` | Yok | RAX RDRAND veya TSC örneği | Kalıcı | Normal | CPUID ile desteği sınar, RDRAND yoksa veya başarısızsa RDTSC okur. Kriptografik değildir |
+| `app_seed` | Yok | RAX geçerli RDRAND sözcüğü veya 0 | Kalıcı | Normal | Açılışta CPUID denetimi gerekir. Her okumada taşıma bayrağı denetlenir. En çok 10 tekrar yapılır |
 | `app_get_fs` | Yok | RAX mevcut FS tabanı | Kalıcı | Normal | IA32_FS_BASE okur |
 | `app_set_fs` | RDI denetlenmiş kullanıcı tabanı, ilk girişte 0 veya dönüşte saklı çekirdek tabanı | Yok | Kalıcı | Normal | IA32_FS_BASE yazar |
 | `_start` (harici assembly deneyleri) | Yazmaç argümanı yok | Dönmez | Yok | RSP mod 16 = 0 | Yalnız süreç durumunu değiştirir, çağrı yapar, çıkar veya beklenen hatayı üretir |
@@ -318,8 +318,15 @@ kullanıcı belleği basılmaz. QMP ve GDB yalnız güvenilen test makinesindedi
 GCC hem Goose çıktısını hem C köprüsünü `-fstack-protector-all`,
 `-mstack-protector-guard=global`, `-fstack-clash-protection`,
 `-fno-strict-overflow`, `-mno-red-zone` ve `-mgeneral-regs-only` ile derler.
-İlk C çağrısından önce RDTSC ile değişken bir yığın koruma değeri kurulur.
-Bu değer tahmin edilebilir, güvenilir rastgele sayı üretimi henüz yoktur.
+İlk C çağrısından önce [açılış kodu](../arch/x86_64/boot.S) CPUID.01H:ECX[30]
+bitini ve RDRAND çıktısını denetler. İki ayrı örnekten ikincisinin alt baytı
+sıfırlanarak yığın koruma değeri kurulur. Sonuç sıfırsa açılış durur.
+[Üretici](../src/application.goose) sıfır, tüm bitleri bir veya bir çift
+içinde yinelenen 64 bitlik sözcükleri reddeder. Bu denetim arızalı bazı
+kaynakları yakalar. Kaynağın kalitesini bağımsız olarak ölçmez.
+Açılışta hata `0xe402` ile durdurur. PIE tabanları ve `AT_RANDOM` için
+ayrı çiftler ayrılır. Hata ilk yüklemede `ELF REJECT 51 EAGAIN` verir.
+`execve` hatasında eski görüntü korunur ve çağrı `-11` döner.
 Assembly’ye derleyici koruması eklenmez. Bu sınırda 16 bayt çağrı hizası,
 kalıcı yazmaçlar, yığın sayfaları ve gerçek dönüş çerçevesi
 [ayrıca sınanır](TESTING.md).
@@ -386,7 +393,7 @@ Bu sanal adresin kullanıcı kökündeki anlamı bağımsızdır.
 | `0x200000 .. 0x400000` | Kapalı. Yalnız çekirdek kökünde bu süreç için ayrılan fiziksel sayfalara RW/NX pencere |
 | `0x400000 .. 0x3fe00000` | `PT_LOAD` sayfaları RX, R/NX veya RW/NX. Heap ilk eşlemede RW/NX |
 | `0x3fe00000 .. 0x3fe01000` | Başlık tablosu bir yükte bütünüyle yoksa özel R/NX kopyası |
-| `0x3ffef000 .. 0x3ffff000` | 16 sayfa RW/NX kullanıcı yığını. Hemen alt ve üst sayfalar kapalı |
+| `0x3ffef000 .. 0x3ffff000` | Tanı imajında 16 sayfa RW/NX kullanıcı yığını. Hemen alt ve üst sayfalar kapalı |
 
 Diğer kullanıcı adresleri eşlenmez. RSP yığın sonundan 400 bayt aşağıda,
 16’ya hizalıdır. `argc` ardından modülün en çok 63 baytlık dosya adı
@@ -394,11 +401,20 @@ Diğer kullanıcı adresleri eşlenmez. RSP yığın sonundan 400 bayt aşağıd
 ve boş `envp` için iki sıfır gelir. Yardımcı çiftler sırayla `AT_PAGESZ`,
 `AT_ENTRY`, `AT_PHDR`, `AT_PHNUM`, `AT_PHENT`, `AT_RANDOM` (16 bayt,
 iki app_seed örneği), `AT_HWCAP=0x07000001`, `AT_UID`,
-`AT_EUID`, `AT_GID`, `AT_EGID` (dördü de 1000), `AT_SECURE=0`,
+`AT_EUID`, `AT_GID`, `AT_EGID` (varsayılan dört değer de 1000), `AT_SECURE=0`,
 `AT_CLKTCK=100`, `AT_EXECFN` (dosya adı) ve `AT_NULL` değerleridir.
 İlk `iretq` için CS=0x23, SS=0x1b ve RFLAGS=0x202 olur.
 
 ### FP ve TLS
+
+[Açılış](../arch/x86_64/boot.S) CPUID ile NX, SMEP ve SMAP desteğini
+sınar. Bir özellik yoksa işlemci sayfalama başlamadan durur. CR4
+bit 20 ve 21 açıktır. [İşlemci kılavuzu](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=75)
+bu iki korumayı açıklar. Kesme girişinde CLAC, SYSCALL girişinde FMASK
+kullanıcıdan gelen AC bitini temizler. Yalnız gömülü yalıtım deneyinin
+sabit sayacı, kök ve yığın denetiminden sonra STAC ile CLAC arasındaki
+tek okuma komutuyla alınır. Uygulama çağrıları ayrıcalıklı pencereden
+kopyalar.
 
 `app_run` çekirdeğin CR0 ve CR4 değerlerini saklar. EM ve TS temizlenir,
 OSFXSR ile OSXMMEXCPT açılır, OSXSAVE kapatılır. Çekirdek ile tek etkin
@@ -445,7 +461,7 @@ izniyle denetlenir. Aşağıdaki davranışlar bu tek süreç profiliyle sınır
 | 267 `readlinkat` | AT_FDCWD ve `/proc/self/exe` için hedefi denetler, procfs bulunmadığından ENOENT döner. Başka yol da bulunmaz |
 | 273 `set_robust_list` | 24 bayt okunabilir başlık kaydı. TID ve liste adresleri çıkışta unutulur. Futex işlemi yok |
 | 302 `prlimit64` | PID 0 veya 1, değişiklik yok. STACK=65536, NOFILE=3. İki sınır aynı, yazılabilir 16 bayt gerekir |
-| 318 `getrandom` | 0..16 bayt, bayrak 0 veya 1. RDRAND veya TSC başlangıç verisi, kriptografik değildir |
+| 318 `getrandom` | 0..16 bayt, bayrak 0 veya 1. RDRAND hatasında kullanıcı tamponuna yazmadan EAGAIN, geçersiz uzunluk veya bayrakta EINVAL, yazılamayan alanda EFAULT |
 | 334 `rseq` ve 16 `ioctl` | ENOSYS, glibc çalışmaya devam eder |
 
 Çağrı sırasında kesmeler ancak tam çerçeve ve `goose_active` hazır olunca
@@ -484,9 +500,9 @@ imajları için 4 MiB ve 32 kayıt üst sınırdır. Modülün ikinci kopyası
 oluşturulmaz. Kök 0'dır. Ebeveyn daha önce tanımlanmış bir dizindir.
 Yol son NUL hariç en çok 1024 bayt, bileşen en çok 255 bayttır.
 Kullanıcıdan bir sayfalık geçici tampona alınır. Bağlantı izleme
-40 adımda durur. Her süreç 32 tanıtıcıya sahiptir. 0–2 konsola
+40 adımda durur. Her süreç varsayılan olarak 32 tanıtıcıya sahiptir. 0–2 konsola
 ayrılır. Kalan 29 yuva kapanışta veya süreç bitişinde temizlenir. O_RDONLY,
-O_DIRECTORY ve O_CLOEXEC kabul edilir. Yalnız okuma profilinde dosya
+O_DIRECTORY, O_NOFOLLOW ve O_CLOEXEC kabul edilir. Yalnız okuma profilinde dosya
 modu 0644, dizin modu 0555, bildirim bloğu 4 KiB olur. SEEK_SET,
 CUR ve END sonucunun üst sınırı 2^63−2'dir. Çalışma dizini köktür.
 İzin değişimi ve yazma yoktur. Eski modülsüz profil NOFILE=3 kalır.
@@ -495,10 +511,88 @@ CUR ve END sonucunun üst sınırı 2^63−2'dir. Çalışma dizini köktür.
 | --- | --- | --- | --- | --- | --- |
 | fs_window | RDI 1 açar, 0 kapatır | yok | RBX, RBP, R12–15, RSP | girişte RSP mod 16 = 8 | Modül tablosunu kopyalar veya siler, PD[4–5] ve CR3 güncellenir |
 
+## Dizin sınırıyla dosya açma
+
+[openat2](../src/disk.goose) çağrısı 437, 24 baytlık `open_how` yapısını
+bir kez kopyalar. Sırayla flags, mode ve resolve alanları 64 bittir.
+Kısa yapı EINVAL, uzun yapı E2BIG, erişilemeyen herhangi bir bayt EFAULT
+verir. O_CREAT yokken kip sıfır olmalıdır. Yalnız 0000–0777 kabul edilir.
+[Ortak çözümleyici](../src/files.goose) dizinin numarasını saklar ve
+dosya oluştururken üst dizini aynı kuralla yeniden çözer. Tek işlemci
+çağrı ortasında başka bir sürece geçmez.
+
+| resolve alanı | Davranış |
+| --- | --- |
+| 0 | Normal openat yolu |
+| 4 RESOLVE_NO_SYMLINKS | Ara veya son bağlantı ELOOP |
+| 8 RESOLVE_BENEATH | Mutlak ad veya bağlantı hedefi, başlangıç dizininin üstüne geçiş EXDEV |
+| 16 RESOLVE_IN_ROOT | Mutlak yol ve bağlantılar başlangıç dizininden çözülür. Üst dizine çıkış orada durur |
+
+8 ve 16 birlikte, ayrıca listelenmeyen bitler EINVAL verir. 4 her iki
+sınırla da kullanılabilir. O_NOFOLLOW yalnız son bağlantıyı reddeder.
+O_CREAT ve O_EXCL ile zaten var olan son bağlantı EEXIST verir.
+Bu ayarlar tek bir çağrı içindir. Diğer işlemlerin kökünü değiştirmez.
+
+## Süreç kimlikleri
+
+Güvenilen önyükleyici, `avis-run` ve varsa `quota` ve `pool` seçeneklerinden sonra
+`user UID GID` verebilir. [Ayrıştırıcı](../src/application.goose) sıfırı,
+65534 üzerini, ondalık olmayan değerleri, eksik alanı ve fazladan
+kimliği reddeder. Hatalı seçimde program başlamaz. Seçim yapılmazsa
+UID ve GID 1000 olur. Tek çift bütün programlar içindir. İki çift için
+iki çalıştırılabilir modül gerekir. Dosya sistemi ve paket modülleri bu
+sayıya katılmaz. Örneğin `avis-run user 2001 3002 user 2002 3002 disk`
+aynı birincil gruptaki iki ayrı kullanıcıyı sırayla başlatır.
+
+Gerçek ve etkin kullanıcı kimliği aynıdır, grup için de aynı kural geçerlidir.
+[Çağrılar](../src/syscall.goose) 102/107 ile kullanıcı, 104/108 ile grup
+kimliğini verir. 105 ve 106 yalnız var olan değeri kabul eder. Değişiklik
+isteği EPERM verir. Ek grup, yönetici istisnası veya set-ID yürütmesi yoktur.
+[Süreç kaydında](../src/process.goose) 98 ve 100 ofsetlerinde iki 16 bit
+kimlik saklanır. Çocuk bunları ve dosya oluşturma maskesini devralır.
+`execve` yeni yığındaki kimlikleri bu değerlerden kurar.
+
+[Diskte](../src/disk.goose) kök yine 1000/1000 ve 0755'tir. Yeni dosya,
+bağlantı ve dizinler oluşturanın kullanıcı ve grup kimliğini taşır.
+Özel RAM diskinde `/tmp` sahibi çalıştırılan kullanıcıdır. AVFS salt
+okunurdur ve kimlik değiştirecek üstveri içermez.
+
+## Açık dosya hakları
+
+[Avis çağrısı](../src/files.goose) `0x4157(fd, keep)` yalnız çağıran sürecin
+açık dosya veya dizin tanıtıcısındaki hakları azaltır. Başarıda 0 döner.
+`keep` alanında olmayan haklar, bu tanıtıcı kapanana kadar geri alınamaz.
+Sıfır maske bütün hakları bırakır. `close` her zaman serbesttir.
+
+| Bit değeri | Denetlenen işlem |
+| ---: | --- |
+| 1 | Okuma |
+| 2 | Yazma |
+| 4 | Açık dosyayı `ftruncate` ile boyutlandırma |
+| 8 | `fstat` |
+| 16 | Konum değiştirme |
+| 32 | `fsync` ve `fdatasync` |
+| 64 | Dizin tanıtıcısına göre yol çözme |
+| 128 | Dosyadan özel eşleme. Okuma hakkı da gerekir |
+
+Açılış hakları nesne ve açma kipinden türetilir. Geçersiz veya kapalı
+tanıtıcı, soket ve konsol EBADF, 255 üzeri maske EINVAL, hak ekleme EPERM
+verir. Önceden bırakılmış bir hak gerektiren işlem EACCES verir.
+Açma kipine aykırı okuma ve yazma EBADF vermeyi sürdürür.
+[Disk](../src/disk.goose) ve AVFS çağrıları veri kopyalama, konum veya
+boyut değişimi öncesinde denetlenir. Dizin çözümünde her iki yeniden
+adlandırma yolu ayrıca denetlenir.
+
+[Süreç tablosu](../src/process.goose) her 24 baytlık tanıtıcı kaydının 20.
+ofsetinde hakları saklar. `fork` ile konum paylaşılır, haklar kopyalanır.
+`execve` açık kalan tanıtıcıların haklarını korur. Tanıtıcı kısıtı önceden
+alınmış eşlemeleri değiştirmez. Yeni açılışlar normal yol ve kimlik
+kontrollerinden geçer.
+
 ## Özel bellek eşlemeleri
 
 [Goose uygulaması](../src/vma.goose) 9, 10 ve 11 numaralı çağrılar için
-0x20000000 tabanından başlayarak 4096 özel sayfa (16 MiB) yönetir.
+statik tanı profilinde 0x20000000 tabanından başlayarak 4096 özel sayfa (16 MiB) yönetir.
 İlk uygun boş aralık seçilir. Her 512 sayfa için bir donanım tablosu ve
 bir kayıt çerçevesi ihtiyaç oldukça ayrılır. Her kayıt fiziksel çerçeve
 ve koruma bitlerini tutar. En çok sekiz grup kullanılır. Son eşlemenin
@@ -612,6 +706,32 @@ sinyal işleyicisi çağrılmaz. Kök süreç için `APP FAULT 32 0` bildirilir.
 Kalan çocuklar çalışabilir. 100. kesmede ortak durdurma önceliklidir.
 [Konuk deneyi](../tests/progs/quota.c) ve [dış gözlem](../tests/quotas.py).
 
+### Aile kaynak sınırları
+
+`avis-run quota 800 90 pool 700 4 4 user 1000 1000 fs memory` örneğinde
+aile 700 özel sayfayı ve kök dahil dört süreç yuvasını paylaşır. Her süreçte
+0–2 konsol, 3 ise tek dosya veya soket yuvasıdır. [Açılış seçeneği](../src/application.goose)
+`pool` isteğe bağlıdır. Varsa `quota` sonrasında ve `user` öncesindedir.
+Üç ondalık alan sırasıyla 1–136958, 1–16 ve 3–32 aralığındadır. Üst sınırlar
+varsayılandır. 136958 sayfa, 16 × 8302 sayfa ile geçici yeni görüntünün
+en fazla 4126 sayfasının toplamıdır. Ayrılmış bellek sözü verilmez.
+Geçersiz seçenek `0xe605` ile durur. Süreçler bu tavanları değiştiremez.
+
+[Sayfa hesabı](../src/process.goose) çalışanın anlık kullanımını ve diğer
+çalışabilir veya bekleyen süreçlerin kaydını kullanır. `fork` tam kopyaya,
+`execve` eski ve yeni görüntüye birlikte yer arar. Tablo sayfaları da
+sayılır. `fork` için yer yoksa EAGAIN, `execve` ve `mmap` için ENOMEM,
+`brk` için eski adres döner. Çıkan çocuğun sayfaları hemen geri verilir,
+beklenen çıkış kaydı alınana dek PID yuvası doludur. Paylaşılan çekirdek
+alanları ve disk tamponları ayrı sınırlara tabidir.
+
+[AVFS](../src/files.goose), [disk ve geçici alan](../src/disk.goose) ile
+[yerel soketler](../src/localnet.goose) aynı tanıtıcı sınırına uyar.
+Dolu masada yeni açma EMFILE ile sonuçlanır. Dosya oluşturma ve kısaltma
+bu denetimden sonra yapılır. `prlimit64` düşürülmüş tanıtıcı tavanını
+iki alanda da bildirir. Eski dosya sistemi olmayan varsayılan profil
+NOFILE değerini 3 olarak bildirmeyi sürdürür.
+
 ### Yeni x86-64 girişleri
 
 [Assembly](../arch/x86_64/application.S) ve [C köprüsü](../arch/x86_64/entry.c)
@@ -656,18 +776,50 @@ donanım ile deneme aygıtı ayırt edilemez.
 | Kayıt içeriği | 16'dan başlayarak 48 bayt ad, 64'ten itibaren en çok 448 bayt veri. Klasörün verisi boş |
 
 Girdi okunurken ve yazmadan önce kayıtlar doğrulanır. İşlemler aynı
-çekirdek tamponunda sırayla yürür. Süreç uid/gid değerleri 1000'dir.
+çekirdek tamponunda sırayla yürür. Süreç kimliği açılışta seçilir.
 Sahip, grup, diğer sırasıyla erişim sınıfı seçilir. Geçiş için x,
 değişiklik için üst dizinde wx gerekir. Başlangıç umask değeri 0022'dir.
 Sembolik bağlantı izleme 40 adımda durur. İsim değişikliğinde hedefin
 yerine geçme kapalı dosyalarla sınırlıdır. Günlük yoktur. Aygıt arızasında
 veya kesinti sonrasında sekiz sektörün birlikte yazılma garantisi yoktur.
 
-Dosya çağrıları 0 read, 1 write, 3 close, 5 fstat, 8 lseek, 74 fsync,
+[Dosya izinleri](../src/disk.goose) 21 access ve 269 faccessat çağrılarına
+aynı yol çözümünü uygular. Sıfır varlığı sorgular. Okuma 4, yazma 2 ve
+çalıştırma veya dizin geçişi 1 ile gösterilir. İstenen her bit seçilen
+sınıfta bulunmalıdır. Bu sorgu hak vermez. Açılış ve yürütme sırasında
+tekrar izin aranır. 90 chmod ve 268 fchmodat ile yalnız sahip kip
+değiştirebilir. İzin aralığı 0000–0777'dir. Fazla bitler EINVAL, sabit kök
+ve yabancı sahip EPERM verir. AVFS ve paket imajı EROFS döndürür.
+Bağlantı izlenirse kip denetimi hedefte yapılır. Değişiklik yeni açılışlara
+uygulanır. Eski tanıtıcılar aldıkları haklarla ve `fd_limit` sınırlarıyla
+çalışmayı sürdürür. Ek erişim listeleri ve özel kip bitleri desteklenmez.
+
+Diğer dosya çağrıları 0 read, 1 write, 3 close, 5 fstat, 8 lseek, 74 fsync,
 75 fdatasync, 77 ftruncate, 95 umask, 102/104/107/108 kimlik, 257 openat,
 258 mkdirat, 263 unlinkat, 264 renameat, 266 symlinkat ve 267 readlinkat
 olarak yönlendirilir. Bunların tamamı için genel Linux davranışı doğrulanmadı.
 Desteklenmeyen bayraklar ve dosya türleri için kod yolları sınırlıdır.
+
+## Güvenilmeyen ortamı veri olarak okuma
+
+`avis-run media disk` ve `avis-run media fs data` ile güvenilen önyükleyici
+[veri okuma profilini](../src/application.goose) seçer. `media` varsa `quota`,
+`pool` ve `user` seçeneklerinden sonra gelir. Yalnız ayrı verilen statik programlar
+başlatılır. Dinamik yorumlayıcı, ağ ve geçici paket kipiyle birleştirilemez.
+[Dosya erişimi](../src/disk.goose) olağan izinlerin üzerine salt okuma kuralı
+ekler. Klasör geçişine izin verilebilir. Yazma, oluşturma, yeniden adlandırma,
+silme ve kip değiştirme engellenir. Diskte yazan kip değişmez. `access`
+geçerli erişimi sınar. `execve`, çalıştırılabilir yeni [eşleme](../src/vma.goose)
+ve sonradan çalıştırma izni verme reddedilir. Bu son kural bellek içine
+kopyalanan veriler için anonim eşlemelere de uygulanır.
+
+[Disk boyutu](../tests/media.py) biçimi seçer. AD01 yalnız 8 sektör,
+AD02 tam 578 sektör, AD03 en çok 65.602 sektör olabilir. Üst sınır her
+kopyada 33 üstveri sektörü ve 16 MiB veriye karşılık gelir. AD01 bir kez
+doğrulanıp bellekte tutulur. AD02 ve AD03'te 33 bit dışındaki tahsis bitleri
+sıfır olmalıdır. İki kopya da bozuksa erişim EIO döndürür. Eski `disk`,
+`disk read` ve `fs` komutları aynı davranışı sürdürür. `disk read`
+sadece uygulamaya bir argüman iletir.
 
 ## AD02 ve sürüm seçimi
 
@@ -800,12 +952,26 @@ Yığın argc, argv, boş çevre ve yardımcı vektörü taşır. AT_PHDR, PHNUM
 PHENT ve ENTRY ana programa aittir. AT_BASE yorumlayıcı tabanıdır.
 PAGESZ, RANDOM, HWCAP, UID/EUID/GID/EGID, SECURE, CLKTCK, EXECFN,
 FLAGS ve NULL da yazılır. AT_RANDOM iki app_seed örneği içerir.
-Yığın ve mmap başlangıcı sabittir. Adres çeşitlendirmesinin gücü
+`build/avis-aslr` için [bağlama adımı](../arch/x86_64/relocate.py) en
+çok 1023 düzeltme adresi üretir. [32 bit giriş](../arch/x86_64/relocate.S)
+çekirdeği 1 ile 64 sayfa yukarı taşır. Ayırma sonu 2 MiB'ı geçemez.
+Yığın sonu 0x3ffff000 adresinden 0 ile 255 sayfa aşağıdadır. 16 MiB
+mmap alanı 0x20000000 tabanından başlayarak 2 MiB aralıklı 128 adaydan
+seçilir. ELF ve olası heap sayfalarıyla çakışan adaylar elenir.
+[Çocuk süreç](../src/process.goose) iki konumu miras alır. Başarılı
+execve ikisini yeniden seçer. Başarısız çağrı eski eşlemeleri korur.
+Tanı imajında yığın ve statik programların mmap başlangıcı sabittir.
+PIE için her iki imajda da kitaplık alanı yeniden seçilir.
+[Dosya eşlemesi](../src/vma.goose) yürütme iznini yalnız özel, okunur
+ET_DYN koduna verir. Program başlıkları, dosya sınırları, sanal sıralama,
+4 KiB hizası, dinamik bölümün kapsanması ve RX sayfaları denetlenir.
+PIE için anonim yürütme ve mprotect ile yeni yazma veya yürütme izni
+edinme reddedilir. Geçersiz sabit eşleme önceki içeriği değiştirmez. Adres çeşitlendirmesinin gücü
 ölçülmedi. Özel sayfalar ortak VMA kurallarına tabidir.
 MAP_DENYWRITE biti yok sayılır. İlk salt okunur kitaplık eşlemesinde
 sıfır ofsetle dosya boyundan en çok 16 sayfa fazla ayrılabilir. Ek
 alan sıfırdır. Bu, genel dosya sonu sinyal davranışını sağlamaz.
-21 access ve 262 newfstatat yalnız bu profilin yol aramalarını karşılar.
+262 newfstatat bu profilin yol aramalarını karşılar. 21 access için ortak izin denetimi kullanılır.
 20 writev konsolda en çok 16 vektör ve toplam 65536 baytı göndermeden
 önce denetler. PIE süreçleri de özel sayfalarını fork ile kopyalar. execve için önce tüm yeni görüntü doğrulanır.
 

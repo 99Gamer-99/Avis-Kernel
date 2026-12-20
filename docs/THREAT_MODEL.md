@@ -14,10 +14,22 @@ dosya sistemini açmaz.
 
 Modülün fiziksel aralığı RAM haritasıyla ve ayrıcalıklı pencerenin sınırıyla
 karşılaştırılır. Kullanıcıdan gelen adresler sayfa sayfa çevrilir.
+[İşlemci denetimleri](../tests/protection.py) çekirdeğin kullanıcı kodunu
+çalıştırmasını ve izin penceresi dışında kullanıcı verisine doğrudan
+erişmesini engeller. QEMU işlemci modelinin CPUID sonuçlarına güvenilir.
 [Çalışma zamanı deneyleri](../tests/libc.py) heap, yığın, TLS ve kayan nokta
 durumu için süreçler arası temizliği de sınar. Süreç deneylerinde PID yuvaları ayrıca denetlenir.
-Saat sayacından türetilen baytlar tahmin edilebilir. `AT_RANDOM` ve
-`getrandom` anahtar üretimi ya da güvenilir entropi kaynağı sağlamaz.
+[Taşınan çekirdek](../arch/x86_64/relocate.S) ilk sayfada sabit konumdan başlar.
+Yükleyiciye ve bağlanmış imajın bütünlüğüne güvenilir. Sınırlı konum sayısı,
+adres sızıntısı veya tekrar deneme karşısında gizlilik güvencesi vermez.
+Tanı ve ISO imajları aynı adres çeşitliliğini sağlamaz.
+Yığın koruması, çekirdek, yığın, mmap, PIE seçimleri, `AT_RANDOM` ve `getrandom` için işlemcinin
+RDRAND üretecine ve onu sağlayan sanal makineye güvenilir. Saatten veri
+üretilmez. [Intel kılavuzundaki](https://www.intel.com/content/www/us/en/developer/articles/guide/intel-digital-random-number-generator-drng-software-implementation-guide.html)
+taşıma bayrağı ve sınırlı tekrar denetimleri uygulanır. [QEMU'nun `-seed` seçeneği](https://www.qemu.org/docs/master/system/invocation.html)
+konuk verisini tekrarlanabilir hale getirir. Bu ayar kullanılmaz. Güvenilmeyen
+bir sanallaştırıcı, durumun anlık kopyadan geri alınması ve kaynağın fiziksel
+kalitesi [arıza testlerinin](../tests/entropy.py) kapsamı dışındadır.
 
 ## Varlıklar ve güven sınırları
 
@@ -25,9 +37,9 @@ Saat sayacından türetilen baytlar tahmin edilebilir. `AT_RANDOM` ve
 | --- | --- | --- |
 | Çekirdek bütünlüğü | Kullanıcı işlemi kodu, sabitleri veya ayırıcıyı değiştirebilir | P1. Kullanıcı erişimini, çekirdek yazmasını ve veri yürütmeyi ayrı ayrı reddet |
 | Süreçler arası gizlilik | Ortak eşleme veya eski sayfa içeriği veri açığa çıkarır | P1. Özel köklerde aynı sanal adrese farklı değer yaz, iade edilen çerçeveyi temizle |
-| Kullanıcı dosyaları | İzinsiz okuma, yazma veya silme | P2–P4. AVFS ve disk denetimleri aşağıda, çok kullanıcılı izinler bekliyor |
+| Kullanıcı dosyaları | İzinsiz okuma, yazma veya silme | P2–P4. [Program başına UID/GID](../tests/identity.py), disk ve AVFS denetimleri aşağıda |
 | Açılış zinciri | İmge ya da güncelleme değiştirilir | P5. Şimdi yükleyiciye güvenilir, imza ve geri alma önlemleri Aşama 6'ya ait |
-| Kaynaklar | Bir görev bellek, CPU veya tanıtıcıları tüketir | P1'de ayırıcı tükenmesi ve hatalı görevden geri alma sınanır. Statik ELF için sayfa ve süre sınırı var. [PID sınırları](ARCHITECTURE.md#süreç-kotaları) özel belleği ve işlemci süresini kapsar. Ortak alanlar için ayrı tavanlar var. Adil paylaşım garantisi yok |
+| Kaynaklar | Bir görev bellek, CPU veya tanıtıcıları tüketir | P1'de ayırıcı tükenmesi ve hatalı görevden geri alma sınanır. Statik ELF için sayfa ve süre sınırı var. [PID sınırları](ARCHITECTURE.md#süreç-kotaları) özel belleği ve işlemci süresini kapsar. [Aile sınırları](ARCHITECTURE.md#aile-kaynak-sınırları) bekleyen çocukları ve geçici program değişimini de sayar. Dosya ve soketler aynı tanıtıcı sınırını paylaşır. Ortak alanlar için ayrı tavanlar var. Adil paylaşım garantisi yok |
 
 ## Saldırgan varsayımı
 
@@ -57,7 +69,34 @@ Saat sayacından türetilen baytlar tahmin edilebilir. `AT_RANDOM` ve
 
 [Madde durumları ve kanıtlar](SECURITY.md)
 
+Önyükleyicinin verdiği kimliklere güvenilir. UID ve GID çalıştırılabilir
+dosya adından, ortamdan veya disk içeriğinden seçilmez. Bir kullanıcı
+diğerinin grubunda olabilir. [Deney](../tests/identity.py) aynı gruptan
+okumayı, yazma reddini ve başka bir grubun reddini kapsar. Parolayla
+oturum açma, hesap veritabanı ve ek gruplar yoktur.
+
+[İzin matrisi](../tests/permissions.py) dosya sahibi, birincil grup ve diğerleri
+için ayrı kararları, geçiş iznini ve izin değişiminden sonra yeniden açmayı
+kapsar. Diskteki sahiplik ve kip bilgileri güvenilir bir imajın dosya
+politikasını temsil eder. Fiziksel ortama yazabilen birine karşı sahiplik
+doğrulaması yapılmaz.
+
+[Tanıtıcı kısıtlaması](../tests/rights.py) tek bir açık dosya veya dizin
+için geçerlidir. Bir sürecin kökten yeniden açabileceği dosyaları, daha
+önce alınan kopyaları veya diğer süreçlerin tanıtıcılarını kapsamaz.
+
 ## Yeni girdiler
+
+[Dizin sınırı deneyi](../tests/paths.py) aynı isimli iç ve dış dosyaları
+ayırt eder. `openat2` çağrısında BENEATH üst dizine çıkmayı ve mutlak
+bağlantı hedefini reddeder. IN_ROOT kökü seçili dizine taşır. Varsayılan
+`openat` kökü tüm birimdir. Bu seçenekler bir süreç yalıtımı sağlamaz.
+
+Güvenilmeyen disk ve AVFS için önyükleyici [media profilini](../tests/media.py)
+seçer. Dosya sistemi kaynaklı kodun yüklenmesi ve ortama yazılması engellenir.
+Kural çocuk sürece de uygulanır. Harici imaj seçimi ve okuma sırasında aygıtın
+aynı veriyi sunması güven sınırındadır. CRC imzalı kaynak kanıtı sağlamaz.
+Veriyi yorumlayan bir programın kendi güvenliği bu profile dahil değildir.
 
 AVFS modülü güvenilmez. [Kayıt ve yol sınırları](../src/files.goose)
 uygulanır. Yazılabilir disklerde kesinti ve izin modeli, ağda paket
@@ -70,6 +109,6 @@ Gerçek aygıtlar, DMA ve firmware doğrulanmadı.
 | 3 · Yollar, tanıtıcılar ve disk | [AVFS](../tests/fileio.py) kökte kalır. [AD01](../tests/disk.py) 8 sektör, sahiplik, uzunluk ve kayıt ilişkilerini sınar | Disk yalnız özel QEMU imajıdır. AD01 için kesinti kurtarması yok. [AD02](../tests/wide.py) ve [AD03](../tests/large.py) iki sürüm ve CRC ile yarım imajı sınar |
 | 3 · Kullanıcı belleği ve süreç | [VMA](../tests/vm.py) ve [süreç](../tests/processes.py) birlikte sınanır. Özel sayfalar kopyalanır, dosya konumu paylaşılır | Çok çekirdekli eşzamanlılık ve genel hesap sistemi yok |
 | 3 · Soket ve paket | [Paket sınamaları](../tests/network.py) hedef, tampon, port, sıra, uzunluk ve sağlama toplamını denetler. Tek çıkış 10.0.2.2 ve deney portudur | Yerel eş güvenilir. Kayıp, yoğun trafik, kötü niyetli aygıt, DMA yalıtımı ve genel ağ erişim politikası sınanmadı |
-| 3 · Yorumlayıcı ve kitaplık | [PIE ve yorumlayıcı](../tests/dynamic.py) yol, izin, ELF yapısı ve bütçe denetiminden geçer. Hata ardından sağlam program yürür | Test kitaplıklarının içeriğine güvenilir. İmza denetimi yok. PIE ve ld.so adreslerinin tahmin edilemezliği kanıtlanmadı |
+| 3 · Yorumlayıcı ve kitaplık | [PIE ve yorumlayıcı](../tests/dynamic.py) yol, izin, ELF yapısı ve bütçe denetiminden geçer. [Kitaplık kodu](../tests/library.py) dosya aralığı ve yürütme izni denetiminden geçer. Hata ardından sağlam program yürür | Test kitaplıklarının içeriğine güvenilir. İmza denetimi yok. PIE ve ld.so adreslerinin tahmin edilemezliği kanıtlanmadı |
 | 4 · Arşiv ve çıkarılan kod | [Üretilen paket](../tests/test_package.py) ad, boy, kip, bağlantı ve silme denetimlerinden geçer. Dış ELF çalıştırılmaz | Çocuğa ayrı izin alanı sağlanmaz. Dış kaynaktan paket ve eşzamanlı çıkarma denenmedi |
 | 6 · Donanım | [VGA ve PS/2](../tests/hardware.py) ile [IDE](../tests/disk.py) sınırlı QEMU aygıtlarında | BIOS, DMA, aygıt arızaları ve imzalı açılış için gerçek donanım kanıtı yok |

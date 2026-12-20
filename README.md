@@ -23,7 +23,7 @@ zlib ve XZ sıkıştırmalı Type 2 paketleri geçici belleğe çıkarır.
 Genel Linux, Windows ve AppImage uygulama desteği henüz yok.
 
 `make test` önce eski yedi hedefi, ardından dosya, bellek, süreç,
-disk, ağ, PIE, VGA/PS/2, BIOS, AppImage, disk aracı ve süreç kotası
+disk, ağ, PIE, VGA/PS/2, BIOS, AppImage, disk aracı, süreç kotası ve rastgelelik
 deneylerini çalıştırır. `make disk-tools-test` ve `make quota-test` ayrı
 çalıştırılabilir. Örneğin `avis-run quota 600 80` her süreç için en çok
 600 özel sayfa ve 80 zamanlayıcı kesmesi tanır. [Kota kullanımı](docs/ARCHITECTURE.md#süreç-kotaları)
@@ -49,10 +49,11 @@ Linux x86-64 üzerinde GCC, GNU binutils, GNU Make 4.3 veya üstü ve Goose gere
 make clean && make && make test
 ```
 
-- `make` ile Goose, `kernel.goose` ve modüllerinden `build/kernel.c` ve `build/kernel.h` üretir. GCC nesne dosyalarını derler. GNU ld bunları `./avis-kernel` dosyasında birleştirir.
+- `make` ile Goose, `kernel.goose` ve modüllerinden `build/kernel.c` ve `build/kernel.h` üretir. GCC nesne dosyalarını derler. GNU ld iki imajı bağlar. Çekirdek, yığın ve mmap adreslerini çeşitlendiren Multiboot imajı `build/avis-aslr` dosyasıdır. `./avis-kernel` ve ISO, sabit adresli GDB tanı deneyleri içindir. [Yerleşim testi](tests/slides.py) için `make aslr-test` çalıştırılır.
 - `make test` çekirdeği derler. Aynı ikili üzerinde `make check` ile `make boot-test` çalışır. Ayrıca `make abi-test` çağrı kurallarını ayrı bir ikilide, `make fault-test` ise hata yakalama davranışını geçici kopyalarda sınar.
 - `make check` Goose testlerini ve Python 3 ile ELF yerleşimi, bağımsız bağlantı ve Multiboot başlığı kontrollerini çalıştırır. Geçersiz ELF başlık boyutunun ve bellekte bir baytlık yükleme bölgesi çakışmasının reddedildiğini de sınar.
-- `make boot-test` aynı ikiliyi QEMU’da 128 MiB ile açar. Seri günlüğü, kesme kayıtlarını, belleği ve `CS64`, `RAX=0x41564953`, `HLT=1` değerlerini denetler. `pc-i440fx-11.1` profili gerekir. QEMU yolu için gerekirse `QEMU=/tam/yol/qemu-system-x86_64` ekleyin.
+- `make boot-test` aynı ikiliyi QEMU’da 128 MiB ile açar. Seri günlüğü, kesme kayıtlarını, belleği ve `CS64`, `RAX=0x41564953`, `HLT=1` değerlerini denetler. `pc-i440fx-11.1` ve `-cpu qemu64,+rdrand,+smep,+smap` gerekir. QEMU yolu için gerekirse `QEMU=/tam/yol/qemu-system-x86_64` ekleyin.
+- `make entropy-test` rastgele veri alımını ve kaynak arızalarını sınar. RDRAND kapalıysa çekirdek ilk C çağrısından önce `0xe402` ile durur.
 - `make test` içinde çalışan `make memory-test` 128 MiB, 512 MiB, 1 GiB, 4 GiB, 8 GiB ve 128 MiB + 2 MiB modülle açılışı sınar.
 - `make security-test` çekirdek hatalarını, derleme korumalarını ve geçici kopyalarda kaldırılan önlemleri sınar. Bu hedef de `make test` içinde çalışır.
 - `make app-test` örnek programı üretir, Linux ile aynı dosyayı Avis’te çalıştırır. Hata kodlarını, sayfa izinlerini, hatalı girdileri ve [bozma denemelerini](docs/TESTING.md) sınar. `make test` bu hedefi de çağırır.
