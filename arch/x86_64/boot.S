@@ -251,3 +251,17 @@ guard_end:
 .set emergency_top, emergency+8192
 
 .section .note.GNU-stack,"",@progbits
+
+/* The ordinary entry never sends IPIs. Only the separate duo image is
+ * linked with the QEMU PC topology experiment. */
+.text
+.globl duo_count
+.type duo_count,@function
+#ifdef AVIS_DUO
+#include "duo.S"
+#else
+duo_count:
+    mov $-1,%rax
+    ret
+.size duo_count,.-duo_count
+#endif

@@ -13,6 +13,10 @@ real:
     mov $0x7c00,%sp
     cld
     sti
+#ifdef AVIS_SYSTEM
+    cmp $0x80,%dl
+    jne fail
+#endif
     mov %dl,drive
     mov $0x5000,%di
     xor %ebx,%ebx
@@ -35,7 +39,11 @@ map:
     jnz map
     sub $0x5000,%di
     mov %di,map_size
+#ifdef AVIS_SYSTEM
+    cmpl $768,count
+#else
     cmpl $192,count
+#endif
     ja fail
     cmpl $0,count
     je fail
@@ -45,7 +53,11 @@ read:
     mov $0x42,%ah
     int $0x13
     jc fail
+#ifdef AVIS_SYSTEM
+    addw $32,dap+6
+#else
     addw $128,dap+6
+#endif
     incl dap+8
     decl count
     jnz read
@@ -94,13 +106,25 @@ drive: .byte 0
 .balign 4
 dap: .byte 16,0
     .word 1,0,0x1000
+#ifdef AVIS_SYSTEM
+    .quad 2
+#else
     .quad 24
+#endif
 info: .long 0x4c,0,0,0,cmd,1,module,0,0,0,0
 map_size: .long 0,0x5000,0,0,0,0
 module: .long 0x200000
 module_end: .long 0,prog,0
+#ifdef AVIS_SYSTEM
+cmd: .asciz "avis-kernel avis-run console disk"
+prog: .asciz "avis-sh"
+#elif defined(AVIS_CONSOLE)
+cmd: .asciz "avis-kernel avis-run console live"
+prog: .asciz "avis-sh"
+#else
 cmd: .asciz "avis-kernel avis-run"
 prog: .asciz "hello-static"
+#endif
 .org 480
 count: .long 0
 load_bytes: .long 0

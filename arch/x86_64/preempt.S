@@ -59,12 +59,21 @@ record_frame:
 .globl hold_ticks
 .type hold_ticks,@function
 hold_ticks:
-    .rept 2
-        mov irq_ticks(%rip), %rax
-        sti
-        hlt
-        cli
-    .endr
+    cli
+    /* The deferred syscall probe has already put the window length in RCX. */
+    pushq %rcx
+    mov $2, %ecx
+1:  mov irq_ticks(%rip), %rax
+    sti
+    hlt
+.globl hold_wake
+hold_wake:
+    cli
+    /* The IRQ handler left IRQ0 in service for this return address only. */
+    mov $0x20, %al
+    out %al, $0x20
+    loop 1b
+    popq %rcx
     mov irq_ticks(%rip), %rax
     ret
 .size hold_ticks,.-hold_ticks

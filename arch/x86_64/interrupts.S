@@ -52,8 +52,17 @@ vectors:
     cmpq $-1, irq_ticks(%rip)
     je .Ltrap
     incq irq_ticks(%rip)
+    /* Only the kernel STI/HLT pair in hold_ticks acknowledges IRQ0 after
+     * its CLI. Leave the PIC in service across iretq, so a second timer
+     * edge cannot interrupt that same wakeup before CLI executes. */
+    cmpq $8, 144(%rsp)
+    jne .Lack_timer
+    cmpq $hold_wake, 136(%rsp)
+    je .Ltimer_return
+.Lack_timer:
     mov $0x20, %al
     out %al, $0x20
+.Ltimer_return:
     cmpb $0, goose_active(%rip)
     je .Ldispatch
     movb $1, irq_pending(%rip)
