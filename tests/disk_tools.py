@@ -34,6 +34,15 @@ def nested():
     return data
 
 
+def link_pair(sectors, size):
+    # The kernel accepts a 1024-byte target. Dropping that bank silently
+    # selects the other file instead of flagging the generation conflict.
+    left = ad03.snapshot(sectors,{'ln':b'a'*size,'saved':b'left'},9)
+    left[512] = 3
+    right = ad03.snapshot(sectors,{'other':b'right'},9)
+    return ad03.seal(left).ljust(sectors*512,b'\0')+right.ljust(sectors*512,b'\0')
+
+
 def check_copy(src, dest, old):
     raw = src.read_bytes()
     data = dest.read_bytes()
@@ -70,6 +79,16 @@ def exercise(root,qemu):
         invoke(TOOL,'status',src,rc=1)
         invoke(TOOL,'convert',src,dest,rc=1)
         require(not dest.exists() and src.read_bytes()==raw,label)
+    for n in (1023,1024,1025):
+        pair = link_pair(SECTORS//2,n)
+        src.write_bytes(pair)
+        if n <= 1024:
+            require('conflicting AD03' in invoke(TOOL,'status',src,rc=1)['error'],'valid link ignored')
+        else:
+            report = invoke(TOOL,'status',src)
+            require(report['bank']==1 and report['integrity']=='recovered','excessive link accepted')
+        require(src.read_bytes()==pair,'link probe modified the source')
+    print('AD03 links 1023/1024 conflict, 1025 invalid, retained valid bank OK')
     src.write_bytes(nested())
     state = invoke(TOOL,'status',src)
     require(state['integrity']=='structure-only' and state['free_bytes']==4*448 and
@@ -102,6 +121,18 @@ def exercise(root,qemu):
     require(state['format']=='AD03' and state['generation']==2 and state['free_bytes']==
             HALF-ad03.META-4096-((Path('build/tiny').stat().st_size+511)//512)*512, 'AD03 status')
     for old,split,late in ((original,wide.BANK,0),(prior,HALF,1)):
+        left = old[:split]
+        right = bytearray(left)
+        if late:
+            right[-1] ^= 1
+            src.write_bytes(left+right)
+            require(invoke(TOOL,'status',src)['integrity']=='ok','unused AD03 space')
+        right[518] ^= 1
+        (ad03.seal if late else wide.seal)(right)
+        src.write_bytes(left+right)
+        require('conflicting AD0' in invoke(TOOL,'status',src,rc=1)['error'],'same generation')
+        invoke(TOOL,'convert',src,root/'conflict',rc=1)
+        require(src.read_bytes()==left+right and not (root/'conflict').exists(),'ambiguous conversion')
         torn = bytearray(old)
         torn[(33+30*8)*512 if late==0 else HALF+ad03.META] ^= 1
         src.write_bytes(torn)
@@ -152,6 +183,8 @@ CASES = [
     ('host-inode','node[12:14] == bytes([i,1])','node[13] == 1','block'),
     ('host-vector',"== tuple(range(sector,sector+8))","!= ()",'vector'),
     ('host-generation',"pair[0]['generation']","-pair[0]['generation']",'rank'),
+    ('host-conflict','if len(good) == 2 and','if False and','conflict'),
+    ('host-link','0 < size <= 1024','0 < size < 1024','link'),
     ('host-header','crc(data) == number(data,32,4)','True','crc'),
     ('host-extent','number(node,72) == cursor','number(node,72) >= cursor','extent'),
     ('host-data','checksum == number(node,80,4)','True','body'),
@@ -166,6 +199,8 @@ CASES = [
 def oracle(tool, root, case):
     src, target = root/'raw',root/'out'
     data = nested()
+    if case=='link':
+        data = link_pair(SECTORS//2,1024)
     if case in ('cycle','size','block'):
         data = disk.corrupt(case)
         if case == 'cycle':
@@ -178,7 +213,7 @@ def oracle(tool, root, case):
         else:
             data[32] ^= 1
         data += bytes(wide.BANK)
-    if case in ('extent','body','free','rank'):
+    if case in ('extent','body','free','rank','conflict'):
         data = ad03.snapshot(290,{'a':b'x'},2)
         if case=='extent':
             data[584] += 1
@@ -186,6 +221,8 @@ def oracle(tool, root, case):
         if case=='body':
             data[ad03.META] ^= 1
         other = ad03.snapshot(290,{'a':b'old'},1) if case=='rank' else b''
+        if case=='conflict':
+            other = ad03.snapshot(290,{'a':b'y'},2)
         data = data.ljust(HALF,b'\0')+other.ljust(HALF,b'\0')
     src.write_bytes(data)
     if case in ('publish','geometry','owner','verify'):
@@ -226,6 +263,11 @@ def mutants():
 
 
 if __name__=='__main__':
+    if sys.argv[1]=='link-pair':
+        with Path(sys.argv[2]).open('rb') as template, Path(sys.argv[3]).open('xb') as image:
+            image.write(template.read(1048576))
+            image.write(link_pair(15360,1024))
+        sys.exit(0)
     if sys.argv[1]=='probe':
         try:
             oracle(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])

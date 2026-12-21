@@ -83,7 +83,7 @@ def scan(file, version, bank, sectors, capture):
         names.add((parent,name))
         size = number(node,64) if version == 3 else number(node,4,2)
         check(kind != 2 or size == 0, 'directory')
-        check(kind != 3 or 0 < size < 1024, 'link length')
+        check(kind != 3 or 0 < size <= 1024, 'link length')
         body = b''
         if version == 3:
             check(number(node,72) == cursor and size <= (sectors-cursor)*BLOCK, 'extent')
@@ -149,6 +149,13 @@ def inspect(file, capture=False):
             head = at(file,bank*length*BLOCK,META)
             states.append('empty' if not any(head) else 'invalid '+str(exc))
     check(good, 'no valid bank: '+str(states))
+    if len(good) == 2 and good[0][0]['generation'] == good[1][0]['generation']:
+        # AD02 seals the entire bank. Only the used prefix belongs to AD03.
+        span = length*BLOCK if version == 2 else META+good[0][0]['used_bytes']
+        for pos in range(0, span, 65536):
+            size = min(65536, span-pos)
+            check(at(file,pos,size) == at(file,length*BLOCK+pos,size),
+                  'conflicting '+good[0][0]['format']+' generations')
     status,nodes = max(good,key=lambda pair: (pair[0]['generation'],pair[0]['bank']))
     status.update(banks=states,integrity='recovered' if any(s.startswith('invalid') for s in states) else 'ok')
     return status,nodes

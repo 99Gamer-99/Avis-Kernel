@@ -41,11 +41,31 @@ fn extents(data: u8[:], create: bool) -> bool {
 
 fn smaller(a: i64, b: i64) -> i64 { return if a < b { a } else { b }; }
 
-fn read_snapshot(data: u8[:], bank: i64) -> bool {
+// Compare complete sectors including file padding, never unused AD03 space.
+// A mismatch still needs validation of the other copy. I/O errors abort.
+fn compare_blocks(scratch: u8[:], bytes: const u8[:], count: i64, lba: i64, same: bool&) -> bool {
+    var i = 0;
+    while i < count*BLOCK {
+        let n = smaller(scratch.len,count*BLOCK-i);
+        if ata_io(scratch[0],0,lba+i/BLOCK,n/BLOCK) != 0 { return false; }
+        for j in n {
+            if scratch[j] != bytes[i+j] { same = false; return true; }
+        }
+        i += n;
+    }
+    return true;
+}
+
+// Same result codes as read_bank. Compare a tied peer during validation
+// using the 64 spare sectors after the I/O batch, without extra pages.
+fn read_snapshot(data: u8[:], bank: i64, same: bool&) -> i64 {
     let start = bank*bank_size;
-    if ata_io(data[0],0,start,DIRECTORY) != 0 ||
-       elf32(data,32) != crc(data) || !extents(data,false) { return false; }
+    let peer = (1-bank)*bank_size;
+    if ata_io(data[0],0,start,DIRECTORY) != 0 { return -5; }
+    if elf32(data,32) != crc(data) || !extents(data,false) { return 0; }
     let batch = data[IO_AT..IO_AT+BATCH*BLOCK];
+    let scratch = data[IO_AT+BATCH*BLOCK..BANK*BLOCK];
+    if same && !compare_blocks(scratch,data,DIRECTORY,peer,same) { return -5; }
     for j in DIRECTORY-1 {
         let k = (j+1)*BLOCK;
         if data[k] == 0 { continue; }
@@ -55,16 +75,17 @@ fn read_snapshot(data: u8[:], bank: i64) -> bool {
         var i = 0;
         while i < sectors(size) {
             let n = smaller(BATCH,sectors(size)-i);
-            if ata_io(batch[0],0,start+first+i,n) != 0 { return false; }
+            if ata_io(batch[0],0,start+first+i,n) != 0 { return -5; }
+            if same && !compare_blocks(scratch,batch,n,peer+first+i,same) { return -5; }
             checksum = crc_more(checksum,batch[0..n*BLOCK]);
             if data[k] == 3 {
                 for x in size { data[link_slot(j+1)+x] = batch[x]; }
             }
             i += n;
         }
-        if checksum != elf32(data,k+80) { return false; }
+        if checksum != elf32(data,k+80) { return 0; }
     }
-    return disk_valid(data);
+    return if disk_valid(data) { 1 } else { 0 };
 }
 
 fn extent_read(buf: u8[:], data: u8[:], offset: i64, dest: u64, count: i64) -> i64 {

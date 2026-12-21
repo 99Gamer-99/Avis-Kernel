@@ -71,7 +71,7 @@ fn lookup(storage_ro: const u8[:], parent: i64, part: const u8[:], count: i64) -
 }
 
 fn mount_ro(data: const u8[:]) -> bool {
-    if data.len < 12 || data.len > (if fs_boot { DYN_CAP } else { FS_CAP }) || elf32(data,0) != 0x53465641 ||
+    if data.len < 12 || data.len > (if stream_boot { MAX_FILE } else if fs_boot { DYN_CAP } else { FS_CAP }) || elf32(data,0) != 0x53465641 ||
        elf32(data,4) != 1 { return false; }
     let total = elf32(data,8);
     if total >= (if dyn_boot || data.len > FS_CAP { nodes.len } else { 8 }) || 12+total*80 > data.len { return false; }
@@ -99,6 +99,7 @@ fn mount_ro(data: const u8[:]) -> bool {
     }
     if offset != data.len { return false; }
     fs_count = total+1;
+    if stream_boot && !stream_mount(data) { fs_count = 0; return false; }
     return true;
 }
 
@@ -213,6 +214,7 @@ fn ro_open(buf: const u8[:], dir: u64, path: u64, requested: u64, policy: u64) -
         if i >= 3 && i < fd_ceiling && handles[i].node == 0 && handles[i].pos == 0 {
             let rights = if nodes[id].kind == 2 { FD_LOOKUP | FD_STAT } else { FD_READ | FD_SEEK | FD_STAT | FD_MAP };
             handles[i] = Handle { id+1, 0, (flags & 0x80000) != 0, rights as u8 };
+            if stream_boot && id == 1 { handles[i].rights = FD_READ | FD_SEEK | FD_STAT; }
             // The saved flags byte belongs to this read-only descriptor.
             // Keep O_NONBLOCK, O_DIRECTORY and O_NOFOLLOW for F_GETFL.
             disk_flags[i] = (((requested & 0x10800) | (policy & NOFOLLOW)) >> 11) as u8;
@@ -246,6 +248,7 @@ fn ro_io(buf: u8[:], number: u64, fd: u64, b: u64, c: u64) -> i64 {
     if number != 0 || !permits(i,FD_READ) { return -13; }
     if c > 0x7fffffffffffffff { return -22; }
     if c == 0 || h.pos >= n.size { return 0; }
+    if stream_boot && h.node == 2 { return -5; }
     let left = n.size-h.pos;
     let count = if c < left as u64 { c as i64 } else { left };
     let storage_ro = buf[fs_start..fs_start+fs_size];

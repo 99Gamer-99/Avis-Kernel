@@ -123,12 +123,13 @@ fn crc_more(previous: u32, data: const u8[:]) -> u32 {
     }
     return ~sum;
 }
-fn read_bank(data: u8[:], bank: i64) -> bool {
-    if packed { return read_snapshot(data,bank); }
+// A read error cannot prove that a competing generation is invalid.
+// Return -5 on I/O failure, 0 for malformed bytes, 1 for a valid bank.
+fn read_bank(data: u8[:], bank: i64) -> i64 {
     let start = bank*BANK;
     if ata_io(data[0],0,start,33) != 0 || ata_io(data[33*BLOCK],0,start+33,128) != 0 ||
-       ata_io(data[161*BLOCK],0,start+161,128) != 0 { return false; }
-    return elf32(data,32) == crc(data) && disk_valid(data);
+       ata_io(data[161*BLOCK],0,start+161,128) != 0 { return -5; }
+    return if elf32(data,32) == crc(data) && disk_valid(data) { 1 } else { 0 };
 }
 fn disk_mount(data: u8[:]) -> bool {
     if mounted { return true; }
@@ -162,22 +163,42 @@ fn disk_mount(data: u8[:]) -> bool {
     // mount still requires every CRC, geometry and inode check. Avoid
     // scanning the entire payload twice when bank zero is newest.
     if packed {
-        let first = if ata_io(data[0],0,0,1) == 0 { elf64(data,24) } else { 0 as u64 };
-        let last = if ata_io(data[0],0,bank_size,1) == 0 { elf64(data,24) } else { 0 as u64 };
+        if ata_io(data[0],0,0,1) != 0 { return false; }
+        let first = elf64(data,24);
+        if ata_io(data[0],0,bank_size,1) != 0 { return false; }
+        let last = elf64(data,24);
         active_bank = if first > last { 0 } else { 1 };
-        if !read_bank(data,active_bank) {
+        var same = first == last;
+        let result = read_snapshot(data,active_bank,same);
+        if result < 0 { return false; }
+        if result == 0 {
             active_bank = 1-active_bank;
-            if !read_bank(data,active_bank) { return false; }
+            same = false;
+            if read_snapshot(data,active_bank,same) != 1 { return false; }
+        } else if first == last && !same {
+            // The right copy is valid. Only a proven invalid left copy
+            // permits fallback. Reload right to restore nodes and links.
+            if read_snapshot(data,0,same) != 0 { return false; }
+            if read_snapshot(data,1,same) != 1 { return false; }
         }
         mounted = true;
         return true;
     }
-    let a = read_bank(data,0);
+    let left = read_bank(data,0);
+    if left < 0 { return false; }
+    let a = left == 1;
     let ver = elf64(data,24);
-    let b = read_bank(data,1);
+    let right = read_bank(data,1);
+    if right < 0 { return false; }
+    let b = right == 1;
+    if a && b && ver == elf64(data,24) {
+        var sector: u8[512] = [0;512];
+        var identical = true;
+        if !compare_blocks(sector,data,BANK,0,identical) || !identical { return false; }
+    }
     active_bank = 1;
     if a && (!b || ver > elf64(data,24)) {
-        if !read_bank(data,0) { return false; }
+        if read_bank(data,0) != 1 { return false; }
         active_bank = 0;
     } else if !b { return false; }
     mounted = true;
@@ -581,6 +602,10 @@ fn open_request(buf: u8[:], data: u8[:], op: u64, dir: u64, path: u64, c: u64, d
         policy = elf64(how,16);
         if (policy & ~28) != 0 || (policy & 24) == 24 { return -22; }
         if mode > 511 || (mode != 0 && (flags & 64) == 0) { return -22; }
+    }
+    if op == 257 && console_boot {
+        let device = virtual_open(buf,path,flags);
+        if device != 0 { return device; }
     }
     if (flags & 0x643) != 0 {
         if (task_allow & 2) == 0 { return -1; }

@@ -64,7 +64,7 @@ fn scan(b: const u8[:]) -> i64 {
         if p != 0 { return 0; }
         let length = le(b,k+64,8);
         if length > (bank_size-cursor) as u64 || le(b,k+72,8) != (cursor/512) as u64 ||
-           (kind == 2 && length != 0) || (kind == 3 && (length == 0 || length >= 1024)) { return 0; }
+           (kind == 2 && length != 0) || (kind == 3 && (length == 0 || length > 1024)) { return 0; }
         let end = cursor+((length as i64+511)/512)*512;
         if crc(0,b[cursor..end]) != le(b,k+80,4) { return 0; }
         if kind == 3 { for j in length as i64 { if b[cursor+j] == 0 { return 0; } } }
@@ -187,6 +187,12 @@ fn main() {
         let length = le(good,id*512+64,8) as i64;
         save_checked(a[3],good[at..at+length]);
         print("Exported bytes ",length);
+        return;
+    }
+    // Never rebuild a login disk with the ordinary unauthenticated shell.
+    let login = image[528..536] == "AVLGN001";
+    if login != (locate(good,"/.avis-account") > 0) || (old[528..536] == "AVLGN001" && !login) {
+        print("Login disk requires a matching login template");
         return;
     }
     image.resize(volume,0);

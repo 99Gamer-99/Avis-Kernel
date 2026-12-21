@@ -46,6 +46,16 @@ def probe(q,k,case):
                 all(x==seal(x.copy()) for x in (a,b)),'generation/CRC')
         require(a[-4096:]==bytes((17*i+(i>>8))%256 for i in range(4096)),'payload')
         if not ok(boot(q,k,p),b'Merhaba'): return 'version'
+        if case in ('','ad02-conflict'):
+            p.write_bytes(a+a)
+            require(ok(boot(q,k,p),b'Merhaba') and p.read_bytes()==a+a,'identical AD02')
+            other=b.copy()
+            struct.pack_into('<Q',other,24,3)
+            conflict=a+seal(other)
+            p.write_bytes(conflict)
+            out=boot(q,k,p,False)
+            if ok(out,b'Merhaba'): return 'conflict accepted'
+            require(b'openat(f00) errno=5\n' in out and p.read_bytes()==conflict,'AD02 conflict')
         # Interrupted write: new header with half of last block from previous commit.
         torn=a.copy()
         torn[-2048:]=b[-2048:]
@@ -79,6 +89,7 @@ CASES=[
      'data[5] == 8)) {\n        return disk_valid(data);','prefix'),
     ('crc',S,'elf32(data,32) == crc(data) && ','(elf32(data,32) == crc(data) || extended) && ','crc'),
     ('version',S,'ver > elf64(data,24)','ver < elf64(data,24)','version'),
+    ('ad02-conflict',S,'if a && b && ver == elf64(data,24)','if false','conflict accepted'),
     ('indirect',S,'elf16(data,k+64+2*j) != 33+(i-1)*8+j','j < 7 && elf16(data,k+64+2*j) != 33+(i-1)*8+j','indirect'),
     ('exec-disk','src/process.goose','n.kind != 1 || !allowed(storage_ro,id,1)','n.kind != 1 || !allowed(storage_ro,id,2) || disk_boot','wide 9')
 ]

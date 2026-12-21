@@ -66,6 +66,9 @@ var ld_pc: u64;
 // Append only validated segments. Disjoint ranges leave room for brk and mmap.
 fn parse_part(file: const u8[:], bias: u64) -> i64 {
     let first_load = load_count;
+    let streamed = stream_boot && first_load == 0;
+    let span = if streamed { MAX_FILE as u64 } else { 0x200000 };
+    let fixed = stream_boot && pie && bias == 0 && first_load == 0;
     var dyn = false;
     var tls = 0;
     var relro = 0;
@@ -97,7 +100,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
     // Only the main PIE can name an interpreter.
     for i in phnum {
         if elf32(file, phoff+i*56) != 3 { continue; }
-        if bias == 0 || bias != PIE_BASE || ld_header != 0 { return 16; }
+        if (bias == 0 && !fixed) || bias != PIE_BASE || ld_header != 0 { return 16; }
         ld_header = phoff+i*56;
     }
     var executable = false;
@@ -108,7 +111,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
         let h = phoff + i * 56;
         let tag = elf32(file, h);
         let flags = elf32(file, h+4);
-        if tag == 2 && (bias == 0 || dyn) { return 17; }
+        if tag == 2 && ((bias == 0 && !fixed) || dyn) { return 17; }
         if tag == 2 { dyn = true; }
         if tag == 0x6474e551 && (flags & 1) != 0 { return 18; }
         if tag == 7 {
@@ -127,7 +130,8 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
         let size = elf64(file, h+32);
         let mem = elf64(file, h+40);
         let alignment = elf64(file, h+48);
-        if bias != 0 && (raw >= 0x200000 || mem > 0x200000-raw || alignment > PAGE) { return 48; }
+        if bias != 0 && (raw >= span || mem > span-raw || alignment > PAGE) { return 48; }
+        if fixed && (raw >= 0x10000000 || mem > 0x10000000-raw) { return 48; }
         if size > mem { return 20; }
         if size > ~offset { return 21; }
         if offset + size > file.len as u64 { return 22; }
@@ -149,7 +153,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
         // Only a console PIE gets a separate BSS allowance. A page with
         // even one file byte stays under the regular file-backed limit.
         var counted = n;
-        if console_boot && bias == PIE_BASE && flags == 6 {
+        if !streamed && console_boot && bias == PIE_BASE && flags == 6 {
             counted = if size == 0 { 0 } else { (addr-start+(size as i64)+PAGE-1)/PAGE };
             zero_pages += n-counted;
             if zero_pages > 256 {
@@ -157,7 +161,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
                 return 30;
             }
         }
-        let limit = if bias == 0 { MAX_LOAD_PAGES } else { 256 };
+        let limit = if bias == 0 || streamed { MAX_LOAD_PAGES } else { 256 };
         if counted > limit-total { return 30; }
         total += counted;
         if (flags & 1) != 0 {
@@ -174,7 +178,7 @@ fn parse_part(file: const u8[:], bias: u64) -> i64 {
     }
     if !executable { return 31; }
     if !entry_ok { return 32; }
-    if bias != 0 && (!dyn || phdr_va == 0) { return 48; }
+    if (bias != 0 || fixed) && (!dyn || phdr_va == 0) { return 48; }
     if tls != 0 {
         let n = elf64(file, tls+32);
         let m = elf64(file, tls+40);

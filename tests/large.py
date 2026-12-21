@@ -154,6 +154,9 @@ CASES = [
     ('offset-wrap',D,'pos > room || ','','exit 57'),
     ('shrink-padding',E,'batch[valid+x] = 0;', 'batch[valid+x] = 1;','exit 65'),
     ('rank-bank',D,'if first > last { 0 } else { 1 }','if first < last { 0 } else { 1 }','exit 6'),
+    ('tie-conflict',D,'else if first == last && !same','else if false','exit 0'),
+    ('tie-left-bad',D,'if read_snapshot(data,0,same) != 0','if read_snapshot(data,0,same) == 0','exit 5'),
+    ('tie-clean',E,'scratch[j] != bytes[i+j]','scratch[j] == bytes[i+j]','exit 5'),
     ('exec-stage',D,'pages > MAX_LOAD_PAGES','pages >= 256','exit 55'),
     ('exec-oversize',E,'node.size > MAX_FILE { return -8;', 'node.size > MAX_FILE { return -12;','exit 55'),
     ('exec-limit',E,'node.size > MAX_FILE','node.size >= MAX_FILE','exit 55'),
@@ -171,6 +174,24 @@ def probe(qemu,kernel,label):
         files = {'mode':mode(0),'all':b'abc'}
         want = 'exit 0'
         gen = 1
+        if label.startswith('tie-'):
+            # Compare across multiple batches including a short last sector.
+            # The unused suffix is outside the snapshot and may differ.
+            files['all'] = b'Z' * (2*65536+1)
+            left = ad03.snapshot(n,files,9).ljust(n*512,b'\0')
+            right = left.copy()
+            right[-1] = 1
+            if label == 'tie-conflict':
+                right = ad03.snapshot(n,{**files,'extra':b'saved'},9).ljust(n*512,b'\0')
+                want = 'exit 5'
+            elif label in ('tie-left-bad','tie-right-bad'):
+                damaged = left if label == 'tie-left-bad' else right
+                damaged[ad03.META+512+2*65536] ^= 1
+            pair = left+right
+            p.write_bytes(pair)
+            out = boot(qemu,kernel,p)
+            require(pair == p.read_bytes(),label+' changed disk')
+            return out,want
         if label=='rank-bank':
             pair=b''.join(ad03.snapshot(n,fs,ver).ljust(n*512,b'\0')
                           for fs,ver in ((files,4),({'all':b'abc'},3)))
@@ -248,7 +269,8 @@ if __name__=='__main__':
         persistence(qemu,root)
         reuse(qemu,root)
         interrupt(qemu,root)
-    for name in ['size-wrap']:
+    for name in ['size-wrap','tie-conflict','tie-clean','tie-left-bad','tie-right-bad']:
         result,expected = probe(qemu,KERNEL,name)
         require(result==expected,(name,result,expected))
+        print('AD03',name,result,'unchanged',flush=True)
     variants.run(goose,qemu,__file__,CASES)
