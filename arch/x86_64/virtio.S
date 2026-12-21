@@ -253,3 +253,16 @@ nic_ticks:
     mov irq_ticks(%rip),%rax
     ret
 .size nic_ticks,.-nic_ticks
+
+/* Read a QEMU RTC register for the guest wall clock. The caller checks
+ * update-in-progress, BCD mode and two matching snapshots. */
+.globl rtc_register
+.type rtc_register,@function
+rtc_register:
+    mov %edi,%eax
+    and $0x7f,%al
+    out %al,$0x70
+    in $0x71,%al
+    movzbl %al,%eax
+    ret
+.size rtc_register,.-rtc_register

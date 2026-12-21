@@ -19,7 +19,7 @@ CASES=[
     ('backlog','p[target+3] == 0 || p[target+10] != 0','p[target+3] == 0',14),
     ('peer-eof','p[endpoint(peer)+11] = 1;','p[endpoint(peer)+11] = 0;',15),
     ('close','handles[a as i64] = Handle { .. };','handles[a as i64] = Handle { .. }; if a >= 3 { return -9; }',1),
-    ('raw','if b == 3 { return -1; }','',2),
+    ('raw','if base == 3 { return -1; }','',2),
     ('family','if a != 2 { return -97; }','',3),
     ('in-use','if locate(p,port,kind) >= 0','if false',5),
     ('size','if c > PAYLOAD { return -90; }','if c > PAYLOAD { return -22; }',6),
@@ -106,6 +106,59 @@ def http(qemu,kernel):
     print('Linux and Avis HTTP 2 x',len(payload),hashlib.sha256(payload).hexdigest(),'closed',out)
 
 
+def http_delivery(qemu):
+    """One Linux request, then two Avis requests. Compare with a separate oracle."""
+    import time
+
+    request = b'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n'
+    cases = [
+        ('empty', b'0', [], 0, True),
+        ('fragmented', b'6', [b'1', b'23', b'456'], .01, True),
+        ('binary', b'65537', [bytes(range(256))*256, b'!'], 0, True),
+        ('truncated', b'25', [b'4/25'], 0, False),
+        ('duplicate', b'0\r\nContent-Length: 0', [], 0, False),
+        ('overflow', b'18446744073709551616', [], 0, False),
+        ('delayed', b'4', [b'Avis'], .25, True),
+        ('next', b'2', [b'OK'], 0, True),
+    ]
+    for label, length, pieces, delay, success in cases:
+        head = b'HTTP/1.0 200 OK\r\nContent-Length: '+length+b'\r\n\r\n'
+        body = b''.join(pieces)
+        expected = (body, b'', 0) if success else (body, b'hata=5\n', 1)
+        seen = []
+
+        def serve():
+            try:
+                for _ in range(3):
+                    with listener.accept()[0] as peer:
+                        peer.settimeout(4)
+                        seen.append(peer.recv(len(request), socket.MSG_WAITALL))
+                        peer.sendall(head)
+                        for piece in pieces:
+                            if delay:
+                                time.sleep(delay)
+                            peer.sendall(piece)
+            except OSError as exc:
+                seen.append(str(exc))
+
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = str(listener.getsockname()[1])
+            listener.settimeout(6)
+            listener.listen(3)
+            server = threading.Thread(target=serve, daemon=True)
+            server.start()
+            ref = sp.run(['build/net-http', port], capture_output=True, timeout=5)
+            require((ref.stdout, ref.stderr, ref.returncode) == expected, label+' Linux')
+            out = fetch(qemu, 'avis-kernel', 'http', port, None)
+            server.join(6)
+            stdout, stderr, code = expected
+            want = b'APP BEGIN\n'+stdout+stderr+b'\nAPP EXIT %d REAP 248 OK\n'%code
+            require(out == want*2, repr((label, len(out), out[:80])))
+            require(not server.is_alive() and seen == [request]*3, label+' requests')
+        print('HTTP', label, 'Linux + Avis x2, exit', code, flush=True)
+
+
 FRAME_CASES=[
     ('peer-queue','dest.queued < QUEUE','dest.queued <= QUEUE'),
     ('arp-length','length < 42','length < 41'),
@@ -116,10 +169,11 @@ FRAME_CASES=[
     ('ip-length','size+34 > n','size+33 > n'),
     ('ip-checksum','net_sum(rx,14,20,0) != 0','false'),
     ('fragment','(get_be(rx,20) & 0xbfff) != 0','false'),
-    ('udp-checksum','net_sum(rx,34,size,pseudo(UDP,size)) != 0','false'),
-    ('tcp-checksum','net_sum(rx,34,size,pseudo(TCP,size)) != 0','false'),
+    ('udp-checksum','net_sum(rx,34,size,pseudo(UDP,size,ip)) != 0','false'),
+    ('tcp-checksum','net_sum(rx,34,size,pseudo(TCP,size,ip)) != 0','false'),
     ('tcp-sequence',' && seq == want',' && want >= 0 && seq >= 0'),
     ('tcp-duplicate-syn','(flags & 2) == 0 && seq','flags >= 0 && seq'),
+    ('peer-ip','get_ip(rx,26) != ip || ',''),
     ('port-pair',' || get_be(rx,36) != local',' || local == 0'),
 ]
 
@@ -202,6 +256,7 @@ def test(goose,qemu):
     variants.run(goose,qemu,__file__,[('third','src/wire.goose','!= 0 { return -16; }','!= 0 { return -11; }','third')])
     udp(qemu)
     http(qemu,'avis-kernel')
+    http_delivery(qemu)
     frame_trials(goose,qemu)
     for name in ('net-echo','net-contract','net-pair'):
         exe=Path('build')/name
