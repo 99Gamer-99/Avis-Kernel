@@ -60,6 +60,7 @@ yerine kendi değerlerinizi yazın.
 | `mv ESKI YENI` | Taşır veya yeniden adlandırır. Var olan hedef dosyanın üzerine yazabilir. Dizin kendi içine taşınamaz. |
 | `chmod MOD YOL`, `demo YOL` | İzin kodu 0–7 arasında üç rakamdan oluşur. `demo` dosyayı 600 ile oluşturur, yazma ve kapatma başarılıysa 700 yapar. |
 | `run YOL [ARG...]`, `win YOL` | `run` ELF programını yol dahil en çok 16 sözcükle başlatır. `win` yalnızca desteklenen PE32+ örneğinin yolunu alır. |
+| `curl URL`, `net /program [ARG...]` | [Giriş diskindeki curl](LOGIN.md#internet-ve-curl) ile HTTP veya HTTPS isteği yapar. `net` belirtilen programa ağ izni verir. |
 | `audit` | Oturumdaki ret sayısını ve en yeni kayıttan başlayarak son 16 reddi gösterir. |
 
 ## Bir komut çalışmadığında
@@ -186,10 +187,11 @@ Bu seçimler açılış yükleyicisine aittir.
 
 `0x4158` ile bir süreç giriş (1), yazma (2), çocuk oluşturma (4), program
 değiştirme (8) ve ağ (16) izinlerini sorgular veya azaltır. Tanıtıcı hakları
-ayrıca uygulanır. Kabuk çocuğuna yalnız bu beş izinden 8'i bırakır. Çocuğun
+ayrıca uygulanır. Normal `run` çocuğuna 8, `tty` ile 9, `net` veya `/curl` için 24 bırakılır.
+Ağ izni taşıyan komutları yalnızca güvendiğiniz programlarla kullanın. Çocuğun
 dosya okuma ve ekrana yazma imkânı vardır. `0x415a` yalnız giriş izni olan
 ilk konsol sürecine son retleri verir. Kayıtlar PID, çağrı numarası ve
-hatadan oluşur. Kalıcı günlük veya kimlik doğrulama yoktur.
+hatadan oluşur. Günlük kalıcı değildir. [Hesapla giriş](LOGIN.md) ayrı bir profildir.
 
 `0x415b` ile PE yüklemek için çağıran süreç bir konsol çocuğu olmalı,
 izin maskesi yalnız 8 olmalı ve yoldan sonraki üç parametre sıfır
@@ -213,7 +215,7 @@ destekler. Dizin okuması tamamlanan kayıttan devam eder. Uygulamalar CPU 0'da
 çalışır. Bu yüzden `run /nproc` sonucu 1'dir. Göreli bekleme istekleri
 10 ms'ye yukarı yuvarlanır. İlk kısmi zaman dilimi için bir dilim daha
 ayrılır. Bir konsol komutu ve çocukları toplam 6.001 dilim kullanabilir.
-Olağan program ailesinde bu sınır 101 dilimdir. Mutlak saat desteklenmez.
+Olağan program ailesinde bu sınır 101 dilimdir. Kalıcı diskte `clock_gettime(CLOCK_REALTIME)` UTC saniyelerini verir.
 
 ## İki sınırlı deney
 

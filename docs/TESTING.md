@@ -50,19 +50,22 @@ Beş hedef de [test tariflerini](../tests/console.mk) kullanır. Doğrudan
   255 ve 256 sayfada sıfırları ve uçlardaki yazmayı denetler. 257 sayfa
   reddedilmelidir. 13 kasıtlı değişikliğin her birinde beklenen sapma,
   kaynak geri alındığında doğru davranış aranır.
-- `make system-test` geçici 16 MiB imajlarda toplam 12 BIOS açılışı yapar.
+- `make system-test` geçici 16 MiB imajlarda toplam 13 BIOS açılışı yapar.
   [Sistem imajı](../tools/system.goose) üzerindeki dosyalar ve izinler
   yeniden açılışta korunmalıdır. Eksik sektör veya yanlış etiket diski
   değiştirmeden hata vermelidir. Açılış bölümü silinince
   [kurtarma](../tools/rescue.goose) yeni bir dosyaya yapılır. Tek bir
   sağlam kopyadan dönüş, ikisi de bozukken ret ve mevcut hedefin
   korunması ayrıca denetlenir.
-  Bu açılışların dördü `make system-transfer-test` ile ayrı da çalışır.
+  Bu açılışların beşi `make system-transfer-test` ile ayrı da çalışır.
   [Dosya aktarımı](DISK_TOOLS.md#dosya-aktarımı) boş dosyayı, 65.537 baytı,
   son sektörü ve 32. kaydı korur. Silinen kaydın yeri kullanıldığında
   diğer dosyaların içeriği korunur. İzin verilmeden çalıştırma reddedilir.
-  ELF ve PE örnekleri izinden sonra çalışır. 20 geçersiz aktarım isteği,
-  çelişen eşit sürümler dahil, çıktı vermeden reddedilmelidir.
+  ELF ve PE örnekleri izinden sonra çalışır. 21 geçersiz aktarım isteği
+  çıktı vermeden reddedilmelidir. Buna 1.024 baytlık bağlantı hedefi
+  içeren geçerli kopyanın diğer kopyayla çelişmesi de dahildir.
+  Çelişen imajla açılan konuk hem okuma hem yazmada `EIO` döndürmeli
+  ve imajın 16 MiB’ı da aynı kalmalıdır.
 
 [Kullanım ve sınırlar](CONSOLE.md) metin konsolunu ve özel imajları açıklar.
 
@@ -921,12 +924,12 @@ Seri başlıklar ve çekirdek çıkış kayıtları program çıktısına dahil 
 | [read-test](../tests/test_files.py) | 13 senaryo hem özgün hem de 1024 bayt yollarla, 19 eski ret ve üç ek AVFS sınırı | 25 |
 | [mmap-test](../tests/vm.py) | 128 MiB ve 8 GiB RAM ile 16 MiB, 2×1000 döngü, koruma, ilk boşluk, 0 canlı çerçeve | 16 |
 | [process-test](../tests/processes.py) | PID 2/3/4, erken çıkış, 17. süreç EAGAIN, CLOEXEC, 2×100 yürütme, doğrudan ve ertelenen kesmede sıra değişimi | 24 |
-| [disk-test](../tests/disk.py) | AD01 kalıcılığı ve [AD02](../tests/wide.py), 32 nesne, 4096 bayt, diskten execve, iki geçersiz kopyada EIO ve iki dönüş yazmacı. [AD03](../tests/large.py) ile dinamik kapasite, geri alma ve 16 MiB ELF | 55 |
+| [disk-test](../tests/disk.py) | AD01 kalıcılığı ve [AD02](../tests/wide.py), 32 nesne, 4096 bayt, diskten execve, iki geçersiz kopyada EIO ve iki dönüş yazmacı. [AD03](../tests/large.py) ile dinamik kapasite, çelişen kopyalar, geri alma ve 16 MiB ELF | 59 |
 | [net-test](../tests/network.py) | 100 soket, 50 bağlantı, UDP, 2×1 MiB GET, iki eşzamanlı istek, üçüncü bağlantı reddi | 25 |
 | [dynamic-probe](../tests/dynamic.py) | İki PIE 0/42 eşit, 12 ret, kitaplık hatası 127, taban değişimi ve dinamik çocuk | 17 |
 | [hardware-test](../tests/hardware.py) | 4000 bayt VGA, 2×32 satır, PS/2, taşma ve El Torito açılışı, ATA sınırları | 16 |
 | [appimage-test](../tests/test_package.py) | 0/42/7/132, 27+12 ret, geniş zlib ve XZ paketleri, RAM temizliği | 24 |
-| [disk-tools-test](../tests/disk_tools.py) | Çevrimdışı aktarım ve durum, var olan hedef, CRC, doğrulama ve üç kesinti | 13 |
+| [disk-tools-test](../tests/disk_tools.py) | Çevrimdışı aktarım ve durum, var olan hedef, CRC, çelişen kopyalar, bağlantı sınırı ve üç kesinti | 15 |
 | [quota-test](../tests/quotas.py) | Kabul, mmap, brk, fork, execve, süre, yetim ve yeniden kullanım | 15 |
 | [entropy-test](../tests/entropy.py) | RDRAND, açılış, PIE, AT_RANDOM, getrandom ve execve | 8 |
 | [rights-test](../tests/rights.py) | Açık dosya ve dizin hakları, düşürme, ret, süreç geçişi ve iki ATA bekleme deneyi | 18 |
@@ -1090,6 +1093,21 @@ konuk kimliği 1000/1000 için okuma bitlerini sınar.
 işlenir. İlk çift kapandıktan sonra ikinci çiftin veri taşıdığı ve
 sonunda EOF verdiği doğrulanır. Bu deneyde dış ağ kullanılmaz.
 
+[Konsol ağ deneyleri](../tests/internet.py) `make test` dışında çalışır.
+`make wired-test` ilk derlemeden sonra dış hizmet gerektirmez.
+[Aynı istemci](../tests/progs/net-wired.c) giriş diskinde statik, AVFS'de
+dinamik bağlı çalışır. Sunucu iki TCP ve bir UDP isteğini birlikte alana dek
+yanıt vermez. Ters yanıt sırası, farklı portlar, dördüncü bağlantının reddi,
+iki UDP soketi, boş ve kırpılan datagramlar, ağ izni, poll, select ve kapalı
+port denetlenir. Konuktaki curl yalnızca yerel sınama sunucusuna geçici
+diskteki örnek dosyayı POST ile iletir. Yanıtın ekrana ve `/dev/null`
+hedefine yönlendirildiği ayrı ayrı doğrulanır.
+`make internet-test` gerçek DNS ile `example.com` için HTTP
+ve HTTPS üzerinden 200 ve sayfa başlığını, `expired.badssl.com` için süre
+hatasını ve 60 çıkışını bekler. Dış erişim, sunucu ve güvenilir saat gerekir.
+İki hedef de geçici hesapla çalışır ve ağ öncesi ile sonrası yazılan veriyi
+yeniden başlatıp okur.
+
 [Sunucu](../tests/network.py) yalnız 127.0.0.1 üzerinde geçici port
 ayırır. Konuk için `-netdev user,id=lab` ve
 `-device virtio-net-pci,disable-modern=on,addr=0x5,mac=52:54:00:12:34:56,romfile=,netdev=lab,rx_queue_size=256,tx_queue_size=256`
@@ -1108,7 +1126,7 @@ UDP için tek sayıda bayt gönderilir. Çıkışta DMA bölgesi de okunur.
 
 [Yalnız deneme kopyası](../tests/frames.goose) QEMU içinde ilk bağlantı
 öncesi gerçek ARP, IP, taşıma ve sıra denetimlerini çağırır. Sabit tohum
-0x41564953'tür. Üç ARP, 110 kırpma, 128 içerik, 10 başlık veya port ve
+0x41564953'tür. Üç ARP, 110 kırpma, 128 içerik, 12 başlık veya port ve
 iki sıra denetimi ile aynı açılışta başarılı GET aranır. Bu sınama PCI
 alma halkasına yapay veri yazmaz. Denetimi eksiltilmiş her kopyada
 EBADMSG 74, geri alındığında kapalı port için ECONNREFUSED 111 beklenir.
@@ -1128,6 +1146,8 @@ Bu AD01 deneyinde aktarımın ortasında güç kesilmedi.
 Konuğun 32. nesneye yazdığı örüntünün 4096 baytı da karşılaştırılır.
 Sonraki bayt EFBIG, 33. nesne ENOSPC vermelidir. Diskteki `tiny` dosyası
 execve ile çalışır ve Linux'taki aynı ikilinin çıktısı Merhaba aranır.
+Aynı sürümde özdeş kopyalar açılır. İki geçerli kopya farklıysa
+`openat` çağrısı `EIO` döndürür ve imaj değişmez.
 Yarım yazma için sürüm 3'ün son 2048 baytı sürüm 2'den alınır.
 Yeniden açılışta eski boş dosya okunur. Ayrıca bozuk ilk başlık ve
 CRC'si doğru fakat blok adresi yanlış bir kopya sınanır. İki kopya da
@@ -1164,7 +1184,11 @@ bağlanmaz. [Konuk programı](../tests/progs/disk-large.c) ve
   verinin tümünü, başarılı tekrar yeni verinin tümünü doğrular.
   Ayrıca başlık ve veri bozulması ayrı sınanır. İki geçersiz sürüm
   `EIO` verir.
-- 17 AD03 bozması geometri, sürüm ve taşması, iki CRC, çakışma, son
+- Sürümleri eşit iki geçerli kopyanın içerikleri farklıysa `EIO` beklenir.
+  Yalnız boş alanda fark varsa disk açılır. 128 KiB + 1 baytlık verinin
+  son sektöründe tek kopya bozulduğunda sağlam kopya kullanılmalıdır.
+  Hem sağ hem sol kopya ayrı ayrı sınanır.
+- 23 AD03 bozması geometri, sürüm seçimi ve taşması, iki CRC, çakışma, son
   sektör, bağlantı boyu, büyüme, kesme, bağlantı için kalan alan,
   konum taşması, dolgu, ELF boyu ve CRC’si ile ATA adres bitlerini ve
   kapasite uyumunu değiştirir. Son iki deney yalnız kullanılan bölümleri

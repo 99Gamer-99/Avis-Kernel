@@ -253,6 +253,9 @@ build/avis-console.iso: tests/iso.py build/console-boot.o avis-kernel build/avis
 
 CONSOLE_MACHINE := -machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap \
     -m 128M -smp 1 -nodefaults -display none -no-reboot -nic none -vga std
+WIRED_NIC := -netdev user,id=avis \
+    -device virtio-net-pci,disable-modern=on,addr=0x5,mac=52:54:00:12:34:56,romfile=,netdev=avis,rx_queue_size=256,tx_queue_size=256
+WIRED_MACHINE := $(subst -nic none,,$(CONSOLE_MACHINE)) $(WIRED_NIC)
 console-iso: build/avis-console.iso
 console: build/avis-console.iso
 	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -boot d -cdrom $<
@@ -272,7 +275,7 @@ build/console.avfs: tests/progs/console-volume.S build/hello-static build/consol
 	objcopy -j .rodata -O binary build/volume.o $@
 
 console-linux: avis-kernel build/avis-sh build/console.avfs
-	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -kernel avis-kernel \
+	$(QEMU) $(WIRED_MACHINE) -serial mon:stdio -kernel avis-kernel \
 	    -initrd build/console.avfs,build/avis-sh -append 'avis-run console fs .'
 
 build/mixed.avfs: tests/progs/console-volume.S build/console.avfs build/merhaba.exe build/win-library.exe
@@ -289,7 +292,7 @@ build/console-disk/build/ad03.img: | build
 	cd build/console-disk && python3 -B ../../tests/ad03.py
 console-disk: avis-kernel build/avis-sh build/console-disk/build/ad03.img
 	test -f build/console-disk/build/ad03.img && test ! -L build/console-disk/build/ad03.img
-	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -kernel avis-kernel \
+	$(QEMU) $(WIRED_MACHINE) -serial mon:stdio -kernel avis-kernel \
 	    -initrd build/avis-sh -append 'avis-run console disk' \
 	    -drive if=ide,index=0,format=raw,file=build/console-disk/build/ad03.img
 
@@ -310,7 +313,7 @@ build/win-library.exe: build/console-win.obj build/UNKNOWN.lib
 
 # A mutation build carries only the kernel sources. The integration cases
 # are required for make test and for every standalone console test target.
-ifneq ($(filter test console-test win-test duo-test tools-test tools-positive tools-negative console-tools system-test system-transfer-test,$(MAKECMDGOALS)),)
+ifneq ($(filter stream-test stream-probe console-stream test console-test win-test duo-test tools-test tools-positive tools-negative console-tools system-test system-transfer-test,$(MAKECMDGOALS)),)
 include tests/console.mk
 endif
 
@@ -333,14 +336,15 @@ build/avis-system.img: tools/system.goose build/system-boot.bin build/avis-hd bu
 	mv -fT "$$d/seed" $@; rmdir "$$d"
 
 console-system: build/avis-system.img
-	$(QEMU) $(CONSOLE_MACHINE) -serial mon:stdio -boot c \
+	$(QEMU) $(WIRED_MACHINE) -serial mon:stdio -boot c \
 	    -drive if=ide,index=0,format=raw,file=$<,snapshot=on
 
 # Publish a new regular file on the output filesystem. Never truncate,
 # rename over, or open an existing destination for writing.
-.PHONY: system-recover system-get system-put
+.PHONY: system-recover system-get system-put login-recover login-put
 system-recover system-put: tools/system.goose build/system-boot.bin build/avis-hd build/avis-sh build/hello-static build/merhaba.exe
-system-recover system-put system-get: tools/rescue.goose
+login-recover login-put: build/avis-login.img
+system-recover system-put system-get login-recover login-put: tools/rescue.goose
 	@set -eu; umask 077; \
 	: "$${AVIS_FROM:?set AVIS_FROM to an offline 16 MiB image}" "$${AVIS_TO:?set AVIS_TO to a new file}"; \
 	test -f "$$AVIS_FROM" && test ! -L "$$AVIS_FROM" && test "$$(stat -c %s -- "$$AVIS_FROM")" = 16777216 || { echo "Invalid input image" >&2; exit 1; }; \
@@ -348,14 +352,24 @@ system-recover system-put system-get: tools/rescue.goose
 	d=$$(mktemp -d -- "$$(dirname -- "$$AVIS_TO")/.avis.XXXXXXXX"); \
 	trap 'rm -f -- "$$d/seed" "$$d/out"; rmdir -- "$$d"' EXIT; \
 	set --; \
-	if test "$@" != system-recover; then set -- "$${AVIS_PATH:?set AVIS_PATH to an absolute guest file name}"; fi; \
-	if test "$@" = system-put; then \
+	if test "$@" != system-recover && test "$@" != login-recover; then set -- "$${AVIS_PATH:?set AVIS_PATH to an absolute guest file name}"; fi; \
+	if test "$@" = system-put || test "$@" = login-put; then \
 	    : "$${AVIS_FILE:?set AVIS_FILE to a regular input file}"; \
 	    test -f "$$AVIS_FILE" && test ! -L "$$AVIS_FILE" || { echo "Invalid input file" >&2; exit 1; }; \
 	    set -- "$$@" "$$AVIS_FILE"; \
 	fi; \
-	if test "$@" != system-get; then $(GOOSE) run -g tools/system.goose -- "$$d/seed"; fi; \
+	if test "$@" = login-recover || test "$@" = login-put; then cp build/avis-login.img "$$d/seed"; \
+	elif test "$@" != system-get; then $(GOOSE) run -g tools/system.goose -- "$$d/seed"; fi; \
 	$(GOOSE) run -g tools/rescue.goose -- "$$AVIS_FROM" "$$d/seed" "$$d/out" "$$@"; \
 	test -f "$$d/out" || exit 1; \
 	if test "$@" != system-get; then test "$$(stat -c %s -- "$$d/out")" = 16777216; fi; \
 	ln -T -- "$$d/out" "$$AVIS_TO"
+
+# Keep kernel-only mutation builds independent of the login dependencies.
+ifneq ($(filter build/net/curl internet-test wired-test console-login% login-% build/avis-login% .avis-login%,$(MAKECMDGOALS)),)
+include user/login.mk
+endif
+
+ifneq ($(filter test stream-mutations stream-test stream-probe console-stream build/avis-paket build/avis-elf,$(MAKECMDGOALS)),)
+include tests/stream.mk
+endif

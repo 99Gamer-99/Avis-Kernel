@@ -1,2 +1,4 @@
 /build/
 /avis-kernel
+/.avis-login*.img
+/.avis-new.*

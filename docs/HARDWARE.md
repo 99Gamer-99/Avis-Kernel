@@ -17,8 +17,9 @@ ISO tanımı disk yazmayı etkinleştirmez.
 
 `make net-test` QEMU'nun 00:05.0 konumundaki tek eski tip virtio-net
 kartını kullanır. Kart için DMA halkaları çekirdekte ayrılır. Aygıtın
-güvenilir olduğu varsayılır. IOMMU koruması yoktur. Sadece QEMU kullanıcı
-ağı üzerinden 127.0.0.1 üzerinde çalışan sınama sunucusuna erişilir.
+güvenilir olduğu varsayılır. IOMMU koruması yoktur. Yerel sınama sunucusu
+127.0.0.1 üzerinde çalışır. [Giriş konsolu](LOGIN.md#internet-ve-curl)
+aynı kartla QEMU kullanıcı ağı üzerinden internete çıkar.
 [Ağ deneyi](TESTING.md) donanım uyumluluğu iddiası taşımaz.
 
 ## BIOS ile sanal CD açılışı

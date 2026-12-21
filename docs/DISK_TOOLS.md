@@ -85,7 +85,10 @@ dolu sayılır. Boş sektörler olsa da 32 nesneden sonra yeni nesne açılamaz.
   yarı `banks` içinde `empty` görünür.
 * `recovered` bir yarı bozuk olduğu için diğer sağlam sürüm kullanıldığını
   gösterir. Dönüşüm de bu sürümü alır. Sağlam sürümler arasında en büyük
-  sıra numarası, eşitlikte ikinci yarı seçilir.
+  sıra numarası seçilir.
+* Sürüm numaraları eşitse iki sağlam kopyanın içeriği karşılaştırılır.
+  AD02'de tüm sektörler, AD03'te üstveri ve dosyaların dolgu dahil kapladığı
+  sektörler eşleşmelidir. Çelişkide araç hata verir ve çıktı imajı oluşturmaz.
 * Geçersiz imaj, I/O hatası veya var olan hedef çıkış kodu 1 verir.
   CRC kasıtlı değişikliklere karşı kimlik doğrulama sağlamaz.
 

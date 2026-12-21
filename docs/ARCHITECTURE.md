@@ -866,8 +866,10 @@ sekiz sektörünü, doğru sırada gösterebilir. 33–288. sektörler 32 nesney
 [Yayınlama](../src/disk.goose) önce etkin olmayan kopyanın düğümlerini
 ve içeriğini yazar. ATA her aktarımın ardından FLUSH uygular. Son olarak
 yeni sürüm ve CRC içeren başlık yazılır. Açılışta her iki kopyanın CRC'si
-ve yapısı sınanır. Geçerli olanların en yenisi kullanılır. İkisi de
-geçersizse EIO döner. Yazma hatasında önbellek geçersiz kılınır. Birden
+ve yapısı sınanır. Geçerli olanların en yenisi kullanılır. Eşit sürümde
+iki sağlam kopyanın 289 sektörünün tamamı aynı olmalıdır. Çelişkide,
+okuma hatasında veya ikisi de geçersizse `EIO` döner. Yazma hatasında
+önbellek geçersiz kılınır. Birden
 fazla sistem çağrısı tek işlem sayılmaz. AD01 biçiminde bu koruma yoktur.
 
 ## AD03 ve değişken boylu dosyalar
@@ -903,8 +905,12 @@ yeniden dizer. Veriler ve düğümler yazılıp FLUSH tamamlandıktan sonra
 sürüm ve CRC içeren tek başlık sektörü yazılıp FLUSH edilir. Hata
 önbelleği geçersiz kılar. Açılışta iki başlıktaki sürüm yalnız deneme
 sırasını belirler. Önce yüksek sürüm, eşitlikte ikinci yarı okunur.
-Başlık, sınırlar, içerik CRC’leri ve tüm dizin denetimleri başarılıysa
-diğer yarının verisi tekrar okunmaz. Hata varsa diğer yarı da sınanır. İkisi de bozuksa `EIO` döner. Tek sistem çağrısı
+Yeni sürüm başlık, sınır, içerik ve dizin denetimlerinden geçerse eski
+sürümün verisi okunmaz. Sürümler eşitse üstveri ve dolgu dahil kullanılan
+sektörler karşılaştırılır. Boş alanın farklı olması sorun yaratmaz.
+Bir kopyanın bozukluğu doğrulanırsa sağlam olan kullanılır. Aynı sürümde
+iki sağlam kopya farklıysa, ikisi de bozuksa veya aygıt okuma hatası
+verirse çekirdek diske yazmadan `EIO` döndürür. Tek sistem çağrısı
 kapsamında kurtarma vardır. Dolu alan arttıkça küçük bir güncellemenin
 maliyeti de artar. CRC kimlik doğrulama sağlamaz.
 
@@ -925,14 +931,18 @@ Datagramda kalanlar atılır. Ailede EAGAIN durumunda iki baytlık SYSCALL
 komutu kontrol edilip en çok 16 kez sıra diğer sürece bırakılır.
 Kapatma ve aile bitişi tamponları bırakır.
 
-### virtio-net ve iki bağlantı
+### virtio-net ve IPv4
 
-`avis-run net PORT` modunda yalnız 1024–65535 aralığındaki seçili port
-ve 10.0.2.2 kabul edilir. 10.0.2.15 kaynağı ve 52:54:00:12:34:56 MAC'i
-sabittir. [PCI sürücüsü](../arch/x86_64/virtio.S) sadece 00:05.0
-konumunda 1af4:1000 ve eski tip I/O BAR ile çalışır. Konuk, QEMU'nun
-kullanıcı ağında ana makinenin yerel sunucusuna ulaşır. Dosya ve ağ
-profilleri birleştirilmez. Bu kipte fork, clone ve execve −95 döner.
+[PCI sürücüsü](../arch/x86_64/virtio.S) 00:05.0 konumunda 1af4:1000
+ve eski tip I/O BAR kullanır. Konuk adresi `10.0.2.15`, MAC adresi
+`52:54:00:12:34:56` olarak ayarlanır. ARP ile QEMU ağ geçidinin
+(`10.0.2.2`) MAC adresi öğrenilir. IP başlığında soketin gerçek hedefi
+kalır. TCP ve UDP ile farklı IPv4 adres ve portlarına çıkılabilir.
+`127.0.0.1` konuk içindeki yerel iletişim için ayrılır.
+
+`avis-run net PORT` önceki testlerin portunu örnek programa argüman
+olarak verir. Bu kipte iki bağlantı sınırı ve fork, clone, execve için
+−95 korunur. Normal disk ve AVFS konsolları bu tanı kipini kullanmaz.
 
 İki 256 girişli bölünmüş kuyruğun her birinde tanımlayıcılar 0,
 hazır listesi 4096, tüketim listesi 8192 konumundadır. On altı adet
@@ -950,21 +960,34 @@ sıfırlanır, PCI komut yazmacı geri yüklenir, halka ve veri silinir.
 | nic_stop | Yok | 0, aygıtı ve belleği temizler |
 
 Girişte RSP mod 16 değeri 8'dir. RBX, RBP, R12–15 ve RSP korunur.
-[Goose](../src/wire.goose) disk kipinden ayrı olarak iki bağlantıya
-20 KiB'lık birer tampon ayırır. Her kayıtta protokol, soket sahibi,
-ayrı yerel port, sıra ve onay durumu tutulur. Yerel ve uzak IP ile hedef
-port bu deneyde sabittir. Diğer bağlantıya gelen en çok on çerçeve
-geliş sırasıyla bekletilir. Dolu kuyruk yeni çerçeveyi düşürür.
-Üçüncü bağlantı EBUSY alır. Son bağlantı kapanınca kart durdurulur.
-ARP istek ve yanıtları, IPv4, UDP ve TCP
-başlıkları uzunluk, hedef, protokol ve sağlama toplamına göre incelenir.
-Parçalar ve IP seçenekleri düşürülür. IPv4 UDP'de sıfır sağlama toplamı
-kabul edilir. TCP aktif açılış, sıralı veri, ACK, FIN ve RST alt kümesi
-vardır. Pencere tek bekleyen bölümle sınırlıdır. Tek yazma TCP'de 960,
-UDP'de 1460 bayttır. SYN en çok üç kez gönderilir. Okumada dört tiklik
-bekleme dolarsa onaysız yük en çok iki kez yeniden iletilir. Kayıp
-senaryosu ölçülmedi. Tam kapanış durumları, genel yönlendirme, dışarıdan
-dinleme, SACK, DNS, DHCP, IPv6 ve genel internet desteği yoktur.
+[Ağ kodu](../src/wire.goose) işlem belleğinde sekiz soket veya olay
+tanıtıcısının ardından `17*STRIDE+8192` konumundan başlayarak üç adet
+21.504 baytlık alan ayırır. Alanlar `DISK_AT` öncesinde biter. Her dış
+bağlantının kendi uzak adresi, port çifti, sıra sayacı ve en çok on
+çerçevelik kuyruğu vardır. Dolu kuyruk yeni geleni düşürür. Dördüncü
+dış bağlantı EBUSY alır. Son bağlantı kapanınca kart durur.
+
+ARP, IPv4, UDP ve TCP uzunlukları, adres ve portlar, protokol, sıra
+ve sağlama toplamları denetlenir. IP seçenekleri ve parçaları düşer.
+IPv4 UDP sıfır sağlama toplamını kabul eder. TCP aktif açılış, sıralı
+veri, ACK, FIN ve RST destekler. Bir defada en çok 960 baytlık bir TCP
+bölümü onay bekler. Yoklama sırasında SYN ve onaylanmamış veri 50 tik
+aralıkla en çok üç kez yeniden gönderilir. UDP tek sokette tek dış
+hedefe, datagram başına en çok 1472 bayt yollar. Genel TCP kapanış
+durumları, dışarıdan dinleme, SACK, DHCP ve IPv6 desteklenmez.
+
+[Soketler](../src/localnet.goose) için `O_NONBLOCK`, `SO_ERROR`,
+`SO_TYPE`, `TCP_NODELAY`, tek vektörlü `recvmsg` ve engellemesiz
+`eventfd2` alt kümeleri vardır. [poll ve select](../src/netwait.goose)
+ağ olaylarını işleyerek ilerler. Etkileşimli klavye bekleme sunmaz.
+Kalıcı disk konsolunda `readv` aynı okuma haklarıyla en çok 16
+tampona veri aktarır. Bu çağrıyı musl dosya girdisi için kullanır.
+[Konsol çalışırken](../src/netfiles.goose) `/dev/null`, `/dev/random`,
+`/dev/urandom` ve `/etc/resolv.conf` sanal olarak açılır. Rastgele
+baytlar RDRAND kaynağından gelir. musl, DNS isteklerini UDP ile
+`10.0.2.3:53` adresine gönderir. Kalıcı disk kipinde CLOCK_REALTIME,
+QEMU'nun 24 saatlik BCD saatinden UTC saniyesi okur (2000–2099).
+[TLS ve kök sertifikalar](LOGIN.md#internet-ve-curl) kullanıcı programındadır.
 
 ## Dinamik yükleme
 

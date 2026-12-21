@@ -174,7 +174,9 @@ Kesintide geri alma ve adil paylaşım bu maddenin kapsamı dışındadır.
 - 30. [Örnek arşivlerde](../tests/test_package.py) tür, boy, göreli yollar,
   kip ve silme kontrol edilir. Genel SquashFS ve üçüncü taraf dosyalar denenmedi.
 - 40 ve 41 için genel ağ güvenliği kanıtı yok. [Sınama profili](../tests/network.py)
-  yalnız yerel sunucuya iki bağlantı, başlık denetimi ve kısıtlı kuyruk sağlar.
+  yerel sunucuya iki bağlantı, başlık denetimi ve sınırlı kuyruk kullanır.
+  [Giriş profili](LOGIN.md#internet-ve-curl) üç dış bağlantıya izin verir.
+  TLS denetimi kullanıcı alanındaki curl programına aittir.
   [Sürücü](../arch/x86_64/virtio.S) kullanıcı sayfasını aygıta vermez.
   DMA için QEMU'ya güvenilir. IOMMU ve imzalı açılış yok.
 - 50 ve 51. Aşama 1 için pozitif ve negatif testler var. Örneğin dönüş

@@ -60,7 +60,7 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | file-write | 1 | disk | çalışıyor | Yalnız AD01, 448 baytlık dosyalar, güç kesintisi garantisi yok | [İki açılış](../tests/disk.py) |
 | net-echo | 1 | ağ | kısmen | 127.0.0.1 üzerinde dört baytlık akış ve datagram. Sekiz uç, tek bekleyen bağlantı | [İki koşu](../tests/network.py) |
 | net-http | 1 | ağ | kısmen | 1 MiB GET ve kapalı port 111 eşleşti. Bu büyük aktarım sıralı | [Yerel sunucu](../tests/network.py) |
-| net-udp | 1 | ağ | çalışıyor | Bağlı soket, 9 bayt yankı, yalnız QEMU ağ geçidi ve deney portu | [İki koşu](../tests/network.py) |
+| net-udp | 1 | ağ | çalışıyor | Bağlı soket, 9 bayt yankı, deneyde QEMU ağ geçidi ve yerel port | [İki koşu](../tests/network.py) |
 | dyn-map | 1 | dinamik | çalışıyor | PIE, ld.so ve libm, özel RX sayfalar ve mprotect sınırı | [Kitaplıklar](../tests/library.py) |
 | hello-dyn | 1 | dinamik | çalışıyor | Gerçek ld.so ve libc, 8 bayt ve 0/42, değişken PIE tabanı | [İki koşu](../tests/dynamic.py) |
 | hello-math | 1 | dinamik | çalışıyor | Aynı profil, ek libm, 7 bayt ve 0/42 | [İki koşu](../tests/dynamic.py) |
@@ -70,7 +70,9 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | disk-wide | 2 | disk | çalışıyor | AD02, 32 nesne, 4096 bayt, statik ELF, yarım imaj ve yazma sırasında QEMU kesintisi | [İki sürüm](../tests/wide.py) |
 | disk-large | 3 | disk | çalışıyor | AD03, iki sürüm, 32 nesne, LBA28, boş sektörlere kadar veri, 16 MiB statik ELF yükleme sınırı. AD01 ve AD02 otomatik dönüştürülmez | [Kalıcılık, kesinti ve dolu disk](../tests/large.py) |
 | Multiboot | 1 | bellek | çalışıyor | QEMU 128 MiB–8 GiB ve ek 16 GiB açılışı. CPUID genişliği ve 1 TiB adres sınırı, bitişik durum alanı gerekli | [RAM ve yüksek adresler](../tests/boot.py) |
-| net-double | 1 | ağ | çalışıyor | Aynı yerel porta iki eşzamanlı istek, üçüncü bağlantı EBUSY | [Ters cevap sırası](../tests/network.py) |
+| curl | 8.24.0 | ağ | kısmen | Statik musl, Mbed TLS, IPv4, HTTP(S) ve DNS. Giriş diskinde ekrana yanıt, sertifika doğrulaması | [Dış bağlantılar](../tests/internet.py) |
+| net-wired | 1 | ağ | çalışıyor | Diskte statik ve AVFS'de dinamik glibc ile aynı karma TCP ve UDP sınaması | [Soket çağrıları](../tests/progs/net-wired.c) |
+| net-double | 1 | ağ | çalışıyor | Tanı kipinde aynı yerel porta iki eşzamanlı istek, üçüncü bağlantı EBUSY | [Ters cevap sırası](../tests/network.py) |
 | dyn-fork | 1 | süreç | çalışıyor | AVFS ile PIE ebeveyn ve çocuk, geçersiz execve sonrası devam | [Dinamik deney](../tests/dynamic.py) |
 | hello-static | ISO | BIOS | çalışıyor | QEMU sanal CD, VGA ve seri kanal. Gerçek aygıt denenmedi | [Açılış](../tests/hardware.py) |
 | large-zlib, large-xz | 2 | AppImage | kısmen | Üretilen iki paket, 31 kayıt, tek fragment, statik AppRun. Üçüncü taraf denenmedi | [Üretici](../tests/appimage/large_fixture.py) ve [çalıştırma](../tests/test_package.py) |

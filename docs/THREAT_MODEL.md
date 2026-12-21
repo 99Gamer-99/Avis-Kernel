@@ -14,7 +14,10 @@ dosya sistemini açmaz.
 
 [Etkileşimli profilde](CONSOLE.md) kabuğu ve seri bağlantıyı yöneten
 kişiye güvenilir. Kabuğun başlattığı programlar güvenilmeyen Ring 3
-kodudur. Giriş, dosya değiştirme, yeni çocuk ve ağ hakları düşürülür.
+kodudur. Normal `run` giriş, dosya değiştirme, yeni çocuk ve ağ haklarını
+düşürür. `tty` klavye izni verir. `curl`, `/curl`, `run /curl` ve `net`
+ağı açar. Böyle bir program okunabilir verileri dışarı gönderebilir ve
+QEMU üzerinden ana makineye veya yerel ağa ulaşabilir. Hedef filtresi yoktur.
 Ekran çıktısı güvenilmez kalır. Konsola parola veya gizli veri yazmayın.
 PE32+ örneğinde yalnız çıkış ve doğrulanan konsol yazması açıktır.
 İki işlemcili deney kullanıcı süreçleri başlamadan sona erer.
@@ -115,7 +118,7 @@ Gerçek aygıtlar, DMA ve firmware doğrulanmadı.
 | --- | --- | --- |
 | 3 · Yollar, tanıtıcılar ve disk | [AVFS](../tests/fileio.py) kökte kalır. [AD01](../tests/disk.py) 8 sektör, sahiplik, uzunluk ve kayıt ilişkilerini sınar | Disk yalnız özel QEMU imajıdır. AD01 için kesinti kurtarması yok. [AD02](../tests/wide.py) ve [AD03](../tests/large.py) iki sürüm ve CRC ile yarım imajı sınar |
 | 3 · Kullanıcı belleği ve süreç | [VMA](../tests/vm.py) ve [süreç](../tests/processes.py) birlikte sınanır. Özel sayfalar kopyalanır, dosya konumu paylaşılır | Çok çekirdekli eşzamanlılık ve genel hesap sistemi yok |
-| 3 · Soket ve paket | [Paket sınamaları](../tests/network.py) hedef, tampon, port, sıra, uzunluk ve sağlama toplamını denetler. Tek çıkış 10.0.2.2 ve deney portudur | Yerel eş güvenilir. Kayıp, yoğun trafik, kötü niyetli aygıt, DMA yalıtımı ve genel ağ erişim politikası sınanmadı |
+| 3 · Soket ve paket | [Paket sınamaları](../tests/network.py) hedef, tampon, port, sıra, uzunluk ve sağlama toplamını denetler. [Dış istekler](../tests/internet.py) QEMU kullanıcı ağı üzerinden çıkar | Uzak eş ve DNS yanıtları güvenilmezdir. Kayıp, yoğun trafik, kötü niyetli aygıt, DMA yalıtımı ve genel ağ erişim politikası sınanmadı |
 | 3 · Yorumlayıcı ve kitaplık | [PIE ve yorumlayıcı](../tests/dynamic.py) yol, izin, ELF yapısı ve bütçe denetiminden geçer. [Kitaplık kodu](../tests/library.py) dosya aralığı ve yürütme izni denetiminden geçer. Hata ardından sağlam program yürür | Test kitaplıklarının içeriğine güvenilir. İmza denetimi yok. PIE ve ld.so adreslerinin tahmin edilemezliği kanıtlanmadı |
 | 4 · Arşiv ve çıkarılan kod | [Üretilen paket](../tests/test_package.py) ad, boy, kip, bağlantı ve silme denetimlerinden geçer. Dış ELF çalıştırılmaz | Çocuğa ayrı izin alanı sağlanmaz. Dış kaynaktan paket ve eşzamanlı çıkarma denenmedi |
 | 6 · Donanım | [VGA ve PS/2](../tests/hardware.py) ile [IDE](../tests/disk.py) sınırlı QEMU aygıtlarında | BIOS, DMA, aygıt arızaları ve imzalı açılış için gerçek donanım kanıtı yok |

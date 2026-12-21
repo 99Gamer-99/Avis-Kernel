@@ -3,6 +3,13 @@ This is a new kernel and its not linux, its not windows, but its goal is to run 
 
 **Current status**
 
+`make console-login` ile [kalıcı tek hesaplı konsolu](docs/LOGIN.md) açın.
+Yeni kalıpta giriş yaptıktan sonra `curl https://example.com/` ile gerçek bir HTTPS sayfası açabilirsiniz.
+Eski diskler kendiliğinden güncellenmez. [Ağ ve disk aktarımı](docs/LOGIN.md#internet-ve-curl)
+bölümündeki adımlar eski hesabı korur.
+`make console-login-busybox` ayrı bir diskte Debian BusyBox kullanır.
+Eski konsol ve sistem kalıpları hesap sormaz.
+
 `make console` ile [metin konsolunu](docs/CONSOLE.md) açın.
 `demo /tmp/selam` ve ardından `run /tmp/selam 42` yazarak ilk programı çalıştırın.
 `make console-iso` geçici dosya sistemi kullanan `build/avis-console.iso` üretir.
@@ -50,6 +57,9 @@ ayrı belgelenmiştir. `make disk-tools-test` ve `make quota-test` ayrı
 `make iso` ile `build/avis.iso` oluşturulur. `make hardware-test` bu
 kalıbı QEMU'da sanal CD olarak açar. Gerçek donanım denenmedi.
 `make net-test` yalnız 127.0.0.1 üzerinde geçici sunucu açar.
+`make wired-test` disk ve AVFS üzerinde TCP/UDP istemcilerini yerel sunucularla sınar.
+`make internet-test` ayrıca gerçek DNS, HTTP, HTTPS ve süresi geçmiş sertifika denemeleri yapar.
+İki yeni hedef de ilk derlemede [curl ve bağımlılıklarını](tools/build-curl.sh) indirir.
 `make dynamic-probe` için [testte kullanılan glibc dosyaları](docs/TESTING.md)
 ve PIE üreten bir GCC gerekir. Test verisi `build/` altında kalır.
 `make disk-test` `build/` altında üretilen AD01, AD02 ve AD03 imajlarını kullanır.

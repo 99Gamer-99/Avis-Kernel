@@ -1,5 +1,11 @@
 # Uygulama durumu
 
+## Giriş diskinde internet
+
+`make console-login` yeni disklerde [curl ve DNS](LOGIN.md#internet-ve-curl) içerir.
+[Ek ağ testleri](../tests/internet.py) için `make wired-test` ve `make internet-test`
+kullanılır. Aşağıdaki önceki ölçümlerin `net-test` satırı yalnız tanı kipini kapsar.
+
 ## 21 Aralık 2026 · Sistem diski ve program uyumu
 
 [Kalıcı oturum](CONSOLE.md#kalıcı-oturum) ve [çevrimdışı kurtarma](DISK_TOOLS.md#sistem-imajını-kurtarma)
