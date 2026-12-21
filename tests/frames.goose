@@ -43,35 +43,36 @@ fn frame_tests(m: u8[:], wire_buffer: u8[:]) -> bool {
             m[start+i] = (seed>>24) as u8;
         }
         let check = if proto == UDP { 40 } else { 50 };
-        set_be(m,check,net_sum(m,34,end-34,pseudo(proto,end-34)));
-        if packet_body(m,end,proto,50000,8080) != start { return false; }
+        set_be(m,check,net_sum(m,34,end-34,pseudo(proto,end-34,HOST_IP)));
+        if packet_body(m,end,proto,50000,8080,HOST_IP) != start { return false; }
+        if packet_body(m,end,proto,50000,8080,HOST_IP+1) != -1 { return false; }
         for k in end {
-            if packet_body(m,k,proto,50000,8080) >= 0 { return false; }
+            if packet_body(m,k,proto,50000,8080,HOST_IP) >= 0 { return false; }
         }
-        if packet_body(m,1515,proto,50000,8080) >= 0 { return false; }
-        if packet_body(m,end,proto,50001,8080) != -3 { return false; }
+        if packet_body(m,1515,proto,50000,8080,HOST_IP) >= 0 { return false; }
+        if packet_body(m,end,proto,50001,8080,HOST_IP) != -3 { return false; }
         for j in 64 {
             seed = (1664525*seed+1013904223) & 0xffffffff;
             let idx = start+seed%7;
             let mask = (1<<((seed>>10)%8)) as u8;
             m[idx] = m[idx]^mask;
-            if packet_body(m,end,proto,50000,8080) >= 0 { return false; }
+            if packet_body(m,end,proto,50000,8080,HOST_IP) >= 0 { return false; }
             m[idx] = m[idx]^mask;
         }
         m[0] = 0;
-        if packet_body(m,end,proto,50000,8080) != -1 { return false; }
+        if packet_body(m,end,proto,50000,8080,HOST_IP) != -1 { return false; }
         station(m,0);
         m[22] = 1;
-        if packet_body(m,end,proto,50000,8080) != -2 { return false; }
+        if packet_body(m,end,proto,50000,8080,HOST_IP) != -2 { return false; }
         m[22] = 64;
         m[20] = 0x20;
         set_be(m,24,0);
         set_be(m,24,net_sum(m,14,20,0));
-        if packet_body(m,end,proto,50000,8080) != -2 { return false; }
+        if packet_body(m,end,proto,50000,8080,HOST_IP) != -2 { return false; }
     }
     if !serial_ok(16,7,7) || serial_ok(16,8,7) || serial_ok(18,7,7) { return false; }
     // An eleventh arrival must not overwrite the oldest unconsumed frame.
-    let other = wire_buffer[DISK_AT+CHANNEL..DISK_AT+2*CHANNEL];
+    let other = wire_buffer[WIRE_AT+CHANNEL..WIRE_AT+2*CHANNEL];
     for i in 11 {
         m[0] = (i+1) as u8;
         park_frame(wire_buffer,1,m,42);

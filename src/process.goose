@@ -556,7 +556,10 @@ fn proc_finish(buf: u8[:], states: u8[:], p: u8[:]) -> bool {
 extern fn proc_exec(root: i64);
 
 // The private staging slot is never a PID. Copy the vectors before changing
-// any mappings. The low 1 KiB of the last stack page holds vectors and auxv.
+// any mappings. The low 1 KiB of the argument area holds vectors and auxv.
+// The stream console may pass a script in a separate, NUL-terminated argv
+// element. Both pages already belong to the new private stack.
+fn argument_size() -> i64 { return if stream_boot { 2*PAGE } else { PAGE }; }
 fn exec_args(buf: const u8[:], staging: u8[:], argv: u64, env: u64) -> i64 {
     var end = 8;
     var dest = 1024;
@@ -575,7 +578,7 @@ fn exec_args(buf: const u8[:], staging: u8[:], argv: u64, env: u64) -> i64 {
                 end += 8;
                 var j = 0;
                 while true {
-                    if dest >= 3072 { return -7; }
+                    if dest >= argument_size()-1024 { return -7; }
                     let src = copy_source(buf,(ptr as i64)+j);
                     if src < 0 { return -14; }
                     staging[dest] = buf[src];
@@ -594,7 +597,8 @@ fn exec_args(buf: const u8[:], staging: u8[:], argv: u64, env: u64) -> i64 {
 
 fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
                  path: u64, argv: u64, env: u64) -> i64 {
-    let count = read_path(buf,path);
+    let staged = frame[14] == EXEC_BUFFER;
+    let count = if staged { 0 } else { read_path(buf,path) };
     if count < 0 { return count; }
     if !disk_boot && fs_count == 0 { return -2; }
     if media_only { return -13; }
@@ -603,17 +607,21 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     if disk_boot && !disk_mount(volume) { return -5; }
     let storage_ro = if disk_boot { volume } else { buf[fs_start..fs_start+fs_size] };
 
-    let id = resolve_path(storage_ro,0xffffff9c,count);
+    let id = if staged { 1 } else { resolve_path(storage_ro,0xffffff9c,count) };
     if id < 0 { return id; }
-    let n = nodes[id];
-    if disk_boot {
+    var n = nodes[id];
+    if staged {
+        let rc = stage_program(buf,states,path,frame[5]);
+        if rc != 0 { return rc; }
+        n.size = frame[5] as i64;
+    } else if disk_boot {
         if n.kind != 1 || !allowed(storage_ro,id,1) { return -13; }
     } else if n.kind != 5 { return -13; }
     if packed {
         let error = stage_extent(buf,states,storage_ro,id);
         if error != 0 { return error; }
     }
-    let file = if packed { buf[TMP_AT..TMP_AT+n.size] } else { storage_ro[n.offset..n.offset+n.size] };
+    let file = if packed || staged { buf[TMP_AT..TMP_AT+n.size] } else { storage_ro[n.offset..n.offset+n.size] };
     let data = p[TASKS*STRIDE..(TASKS+1)*STRIDE];
     let aux = exec_args(buf,data,argv,env);
     if aux < 0 { return aux; }
@@ -660,35 +668,38 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     if !vm_close(buf,states) { proc_bad = true; }
     map_owned(nframes);
     use_layout(layout[0],layout[1]);
+    let arg_bytes = argument_size();
     // Staged strings held offsets until the new stack was committed.
     for i in aux/8-1 {
         let at = 8+8*i;
         let offset = elf64(data,at);
-        if offset != 0 { put64(data,at,STACK_END-PAGE+offset); }
+        if offset != 0 { put64(data,at,STACK_END-(arg_bytes as u64)+offset); }
     }
     construct(file,buf,next,launch,seeds);
     clear_pair(seeds[0]);
     if !win_image {
-        let stack = buf[(nframes-1)*PAGE..nframes*PAGE];
+        let stack = buf[nframes*PAGE-arg_bytes..nframes*PAGE];
         // Only ELF has a startup vector. Leave the PE stack zeroed.
-        let source = startup_aux;
+        let source = arg_bytes-PAGE+startup_aux;
         let aux_size = if pie { 272 } else { 240 };
         for i in aux_size { data[aux+i] = stack[source+i]; }
-        for i in 3072 { stack[i] = data[i]; }
-        for i in 256 { stack[3072+i] = 0; }
-        for i in n.width { stack[3072+i] = storage_ro[n.label+i]; }
+        let name_at = arg_bytes-1024;
+        for i in name_at { stack[i] = data[i]; }
+        for i in 256 { stack[name_at+i] = 0; }
+        for i in n.width { stack[name_at+i] = storage_ro[n.label+i]; }
         put64(stack,aux+216,STACK_END-1024);
     }
     for i in 22 { frame[i] = 0; }
     frame[17] = launch[1];
     frame[18] = 0x23;
     frame[19] = 0x202;
-    frame[20] = if win_image { launch[2] } else { STACK_END-PAGE };
+    frame[20] = if win_image { launch[2] } else { STACK_END-(arg_bytes as u64) };
     frame[21] = 0x1b;
     first_leaf = next;
     clear_tid = 0;
     robust_head = 0;
     for i in FD_CAP {
+        if handles[i].cloexec && is_socket(i as u64) { detach(p,handles[i].pos); }
         if handles[i].cloexec { share_file(p,i,-1,true); }
         if handles[i].cloexec { handles[i] = Handle { .. }; }
     }

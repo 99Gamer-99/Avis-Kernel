@@ -26,6 +26,34 @@ buf: .skip 512
     jne finish
 .endm
 _start:
+    expect 84,0x415c,1,buf,1,-22
+    expect 85,0x415c,0,0,1,-14
+    expect 86,0x415c,0,buf,0,0
+    expect 87,0x415c,0,buf,1,-22,1
+    expect 88,0x415d,1,0,1,-14
+    expect 89,0x415d,1,buf,1,-22
+    expect 90,0x415d,2,buf,1,-22
+    expect 91,0x415d,2,buf,354,-22
+    expect 92,0x415d,1,root,1,-22,2
+    expect 93,115,0,0,0,0
+    expect 94,115,-1,buf,0,-22
+    expect 95,115,1,buf,0,0
+    expect 96,72,1,3,0,1
+    expect 97,72,1,2,0,-95
+    expect 71,16,1,0x5413,buf,0
+    cmpl $0x00500019,buf
+    jne finish
+    expect 72,16,0,0x5401,buf,0
+    cmpb $0x1a,buf+12
+    jne finish
+    expect 73,16,1,0x5402,buf,-25
+    expect 74,16,2,0x5413,0,-14
+    expect 75,262,1,root+1,buf,0,0x1000
+    cmpw $0x2190,buf+24
+    jne finish
+    expect 76,262,2,0,buf,-14,0x1000
+    expect 77,262,0,root+1,0,-14,0x1000
+    expect 78,262,1,relative,buf,-20,0x1000
     expect 43,0x415a,16,0,0,0
     expect 44,0x415a,0,0,0,-2
     expect 45,0x415a,16,1,0,-22
@@ -103,9 +131,14 @@ _start:
     expect 38,0x4158,1,0,0,0
     expect 52,0x415a,16,0,0,-1
     expect 53,0x415b,path,0,0,-1
+    expect 68,0x415c,0,buf,1,-1
+    expect 69,0x415d,1,root,1,-1
     expect 39,0,0,buf,1,-1
     expect 40,3,1,0,0,0
     expect 41,3,1,0,0,-9
+    expect 70,72,1,3,0,-9
+    expect 79,16,1,0x5413,buf,-9
+    expect 80,262,1,root+1,buf,-9,0x1000
     expect 42,1,1,buf,1,-9
     xor %ebx,%ebx
 finish:

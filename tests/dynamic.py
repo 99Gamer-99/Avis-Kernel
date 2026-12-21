@@ -41,7 +41,7 @@ CASES = [
     ('ld-entry',IMAGE,'ld_pc = image_pc;','ld_pc = image_pc+8;','auxv'),
     ('wx',LOADER,'if (flags & 3) == 3','if bias == 0 && (flags & 3) == 3','wx'),
     ('budget',IMAGE,'code == 30 || code == 50','code == 50','budget'),
-    ('writev','src/syscall.goose','pie && number == 20','pie && number == 999','stderr'),
+    ('writev','src/syscall.goose','(pie || console_boot) && number == 20','(pie || console_boot) && number == 999','stderr'),
     ('two-pt','src/vma.goose','let DYN_PAGES = 4096;','let DYN_PAGES = 512;','mapping'),
 ]
 

@@ -71,6 +71,14 @@ fn stop_word(data: const u8[:], at: i64) -> i64 {
 // A single source for the 80x25 overview, help NAME and syntax errors.
 // Only show known text. Never copy a malformed command into diagnostics.
 fn usage(topic: const u8[:]) -> bool {
+    if same(topic,"curl") {
+        print_bytes("curl URL             Giris diskinde HTTP veya HTTPS. Ornek: curl https://example.com/\n");
+        return true;
+    }
+    if same(topic,"net") {
+        print_bytes("net /program [ARG]   Diskteki programa ag izni ver. Yalniz guvendigin kodu calistir.\n");
+        return true;
+    }
     let rows = """
         help [KOMUT]         Tum komutlari listele. Tek komut icin help chmod yaz
         id                   Kullanici, grup ve surec numaralarini goster
@@ -162,6 +170,11 @@ fn show_file(fd: i64, listing: bool) -> i64 {
 }
 
 fn run_file(line: u8[:], start: i64, windows: bool) -> i64 {
+    return launch_file(line,start,windows,false,!windows && same(line[start..stop_word(line,start)],"/curl"));
+}
+
+fn launch_file(line: u8[:], start: i64, windows: bool, interactive: bool, network: bool) -> i64 {
+    let command_end = stop_word(line,start);
     var args: u8[136] = [0;136];
     var pos = start;
     var count = 0;
@@ -175,13 +188,16 @@ fn run_file(line: u8[:], start: i64, windows: bool) -> i64 {
         if end < line.len { line[end] = 0; }
     }
     if windows && count != 1 { return -22; }
+    let packaged = !interactive && !windows && same(line[start..command_end],"/paket") &&
+                   sh_call(0x4158,0,0,0,0) == 13;
     let pid = sh_call(57,0,0,0,0);
     if pid < 0 { return pid; }
     if pid == 0 {
-        // No interactive input or filesystem modifications in the child.
+        // Only the explicit TTY mode requests stdin. No disk mutations.
+        let rights = if network { 24 } else if interactive && !windows { 9 } else if packaged { 12 } else { 8 };
         // Leave CPU time for wait and a new prompt even if the program spins.
         let ticks = sh_call(0x4156,2,0,0,0);
-        if (ticks <= 75 || sh_call(0x4156,0,0,75,0) == 0) && sh_call(0x4158,1,8,0,0) == 0 {
+        if (ticks <= 75 || sh_call(0x4156,0,0,75,0) == 0) && sh_call(0x4158,1,rights,0,0) == 0 {
             if windows { error(sh_call(0x415b,sh_ptr(line[start]),0,0,0)); }
             else { error(sh_call(59,sh_ptr(line[start]),sh_ptr(args[0]),0,0)); }
         }
@@ -202,6 +218,16 @@ fn run_file(line: u8[:], start: i64, windows: bool) -> i64 {
 fn dispatch(line: u8[:], begin: i64, end: i64, start: i64) -> i64 {
     let cmd = line[begin..end];
     if same(cmd,"echo") { print_bytes(line[start..line.len]); print_bytes("\n"); return 0; }
+    if same(cmd,"net") {
+        if start == line.len { print_bytes("net /program [arg]   Ag erisimi ile calistir.\n"); return 0; }
+        return launch_file(line,start,false,false,true);
+    }
+    if same(cmd,"curl") {
+        var path: u8[258] = [0;258];
+        path[0] = '/';
+        for i in line.len-begin { path[i+1] = line[begin+i]; }
+        return launch_file(path[0..1+line.len-begin],0,false,false,true);
+    }
     let windows = same(cmd,"win");
     if same(cmd,"run") || windows {
         if start == line.len { return -22; }

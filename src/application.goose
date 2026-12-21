@@ -1,4 +1,5 @@
 import src.disk;
+import src.stream;
 import src.serial;
 import src.windows;
 
@@ -257,6 +258,12 @@ fn app_options(low: const u8[:], info: i64) -> bool {
         for j in mode.len { if low[cmd+j] != mode[j] { return false; } }
         cmd += mode.len;
         console_boot = true;
+        if low[cmd] == ' ' && low[cmd+1] == 's' {
+            let profile = " stream fs ";
+            for j in profile.len { if low[cmd+j] != profile[j] { return false; } }
+            stream_boot = true;
+            cmd += 7;
+        }
         if low[cmd] == ' ' && low[cmd+1] == 'l' {
             let profile = " live";
             for j in profile.len { if low[cmd+j] != profile[j] { return false; } }
@@ -357,6 +364,9 @@ fn app_options(low: const u8[:], info: i64) -> bool {
     module_total = word32(low, info+20);
     module_list = word32(low, info+24);
     if win_image && module_total != 1 { return false; }
+    // The stream volume includes its bootstrap shell. No later Multiboot
+    // module can replace the read-only mapping while that shell is alive.
+    if stream_boot { return module_total == 1 && users < 2 && fs_boot; }
     if console_boot && module_total != (if fs_boot { 2 } else { 1 }) { return false; }
     if users == 2 && module_total != (if fs_boot { 3 } else { 2 }) { return false; }
     if fs_boot { return module_total >= 2 && module_total <= 3; }
@@ -508,7 +518,7 @@ fn construct(file: const u8[:], buf: u8[:], next: i64, launch: u64[:], seeds: co
         launch[2] = STACK_END-64;
         return;
     }
-    launch[1] = if pie { ld_pc } else { image_pc };
+    launch[1] = if pie && LD_BASE != 0 { ld_pc } else { image_pc };
     launch[2] = startup(buf[index*PAGE..(index+1)*PAGE], seeds);
 }
 
@@ -534,7 +544,10 @@ fn reject_image(reason: i64) -> u32 {
 export fn avis_load(low: const u8[:], states: u8[:], buf: u8[:], launch: u64[:], window: const u8[:]) -> u32 {
     if clear_tid != 0 || robust_head != 0 { return 0xe605; }
     if module_index >= module_total {
-        if fs_count > 0 { fs_window(0); fs_count = 0; }
+        if fs_count > 0 {
+            if stream_boot { module_window(0,0); } else { fs_window(0); }
+            fs_count = 0;
+        }
         return 0;
     }
     let mod = module_list + module_index*16;
@@ -545,7 +558,7 @@ export fn avis_load(low: const u8[:], states: u8[:], buf: u8[:], launch: u64[:],
     if last-first > MAX_FILE && !(fs_boot && module_index == 1) { return reject_image(33); }
     if ram_boot && module_index == 1 && last-first > PACKAGE_MAX { return reject_image(33); }
     let offset = first % PAGE;
-    let limit = if fs_boot && module_index == 1 { DYN_CAP } else { window.len };
+    let limit = if stream_boot { MAX_FILE } else if fs_boot && module_index == 1 { DYN_CAP } else { window.len };
     if offset + last-first > limit { return reject_image(44); }
     // The Multiboot command string was checked by map_pages. Use its
     // basename only for argv[0], never to choose a loader or syscall path.
@@ -569,6 +582,21 @@ export fn avis_load(low: const u8[:], states: u8[:], buf: u8[:], launch: u64[:],
             else { report("AVFS REJECT\n"); }
             module_index = module_total;
         } else {
+            if stream_boot {
+                // Host buffer starts at 2 MiB, module_window at 288 MiB.
+                // The module is read-only and NX, mapped only in the host CR3.
+                let volume = window[offset..offset+last-first];
+                let id = lookup(volume,0,"avis-sh",fs_count);
+                if id < 0 || nodes[id].kind != 5 {
+                    module_window(0,0);
+                    fs_count = 0;
+                    return reject_image(44);
+                }
+                fs_start = 143*0x200000+offset;
+                fs_size = last-first;
+                let shell = nodes[id];
+                return load_module(volume[shell.offset..shell.offset+shell.size],states,buf,launch);
+            }
             if ram_boot { fs_count = 1; }
             fs_start = 152*0x200000+offset;
             fs_size = last-first;
@@ -605,13 +633,16 @@ fn load_module(file: const u8[:], states: u8[:], buf: u8[:], launch: u64[:]) -> 
         return reject_image(35);
     }
     map_owned(nframes);
-    let slot = module_index - (if fs_boot { 2 } else { 1 });
+    let slot = module_index - (if fs_boot && !stream_boot { 2 } else { 1 });
     task_uid = launch_uid[slot];
     task_gid = launch_gid[slot];
     construct(file, buf, next, launch, seeds);
     clear_pair(seeds[0]);
     stdio_open = 7;
     task_allow = if console_boot { if ram_boot && !live_cd { 3 } else { 15 } } else { 31 };
+    if console_boot && (disk_boot || fs_boot) && !ram_boot && !media_only { task_allow = 31; }
+    // Only the read-only stream shell starts with stdin, fork and exec.
+    if stream_boot { task_allow = 13; }
     page_cap = boot_pages;
     tick_cap = boot_ticks;
     spent = 0;
@@ -636,7 +667,7 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
         for j in BANK*BLOCK { procs[DISK_AT+j] = 0; }
         mounted = false;
     }
-    if net_port != 0 { wire_drain(procs); }
+    wire_drain(procs);
     if !proc_finish(buf,states,procs) { return 0xe607; }
     // Workspace pages are dynamic. Verify the retired records before
     // close_work wipes their backing pages and removes the last alias.
@@ -688,6 +719,11 @@ export fn avis_release(states: u8[:], buf: u8[:], procs: u8[:]) -> u32 {
 fn prepare_image(file: const u8[:], buf: const u8[:]) -> i64 {
     if win_image { pie = false; return win_validate(file); }
     pie = fs_boot && !disk_boot && file.len >= 18 && elf16(file,16) == 3;
+    // Some ELF64 programs are linked at a fixed address but still need
+    // ld.so. Do not pass a fixed-address program to the static parser
+    // until we have checked for PT_INTERP within its header table.
+    let fixed = stream_boot && stream_interpreter(file);
+    if fixed { pie = true; }
     if !pie { return validate_image(file); }
     if media_only { return 47; }
     // Separate non-overlapping windows for the main image and interpreter.
@@ -695,6 +731,7 @@ fn prepare_image(file: const u8[:], buf: const u8[:]) -> i64 {
     if !random_pair(offsets) { return 51; }
     PIE_BASE = 0x400000 + (offsets[0] & 0x07fff000);
     LD_BASE = 0x10000000 + (offsets[1] & 0x07fff000);
+    if fixed { PIE_BASE = 0; }
     clear_pair(offsets[0]);
     return validate_pair(file,buf[fs_start..fs_start+fs_size]);
 }
@@ -705,7 +742,13 @@ fn validate_pair(file: const u8[:], volume: const u8[:]) -> i64 {
     ld_header = 0;
     let main_error = parse_part(file,PIE_BASE);
     if main_error != 0 { return main_error; }
-    if ld_header == 0 { return 48; }
+    if ld_header == 0 {
+        if !stream_boot { return 48; }
+        // Self-relocating PIE. There are no interpreter segments.
+        ld_index = load_count;
+        LD_BASE = 0;
+        return 0;
+    }
     let start = elf64(file,ld_header+8);
     let length = elf64(file,ld_header+32);
     if length > PATH_CAP { return 49; }

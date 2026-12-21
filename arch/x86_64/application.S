@@ -502,6 +502,14 @@ app_trap:
 .globl tty_input
 .type tty_input,@function
 tty_input:
+    /* RDI: absolute PIT deadline, zero for the ordinary blocking read. */
+    test %rdi,%rdi
+    jz .Lpoll_input
+    cmp %rdi,irq_ticks(%rip)
+    jb .Lpoll_input
+    mov $-2,%rax
+    ret
+.Lpoll_input:
     mov $0x3fd,%dx
     in %dx,%al
     cmp $255,%al

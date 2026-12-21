@@ -1,4 +1,4 @@
-import src.localnet;
+import src.netfiles;
 import src.keyboard;
 import src.terminal;
 
@@ -121,7 +121,7 @@ fn copy_out(buf: u8[:], address: u64, bytes: const u8[:]) -> i64 {
 }
 
 fn console_stat(buf: u8[:], fd: u64, address: u64) -> i64 {
-    if fd != 1 && fd != 2 { return -9; }
+    if fd != 1 && fd != 2 && !(console_boot && fd == 0) { return -9; }
     var stat: u8[144] = [0; 144];
     put64(stat, 16, 1);
     put64(stat, 24, 0x2190);
@@ -292,7 +292,7 @@ export fn avis_deadline(elapsed: u64, frame: u64[:], buf: u8[:], turn: u64,
                         states: u8[:], procs: u8[:]) -> u32 {
     if !app_live { return 1; }
     // Whole module normally, one foreground job in the interactive profile.
-    // Neither fork nor exec moves the start. Only PID 1 can read a new line.
+    // Neither fork nor exec moves the start. Only PID 1 can renew a job.
     let job_elapsed = elapsed-command_start;
     if job_elapsed >= 100 { return terminate_fault(32, 0); }
     let delta = elapsed-accounted;
@@ -331,7 +331,8 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         return terminate_fault(frame[15] as i64, frame[16]);
     }
     trap_owner = who;
-    let number = frame[14];
+    let legacy_open = frame[14] == 2 && (disk_boot || fs_count > 0);
+    let number = if legacy_open { 257 as u64 } else { frame[14] };
     if frame[15] == 256 && (number == 60 || number == 231) {
         if who == 0 { app_status = (frame[9] & 255) as i64; }
         if family && has_peer(procs) {
@@ -344,10 +345,11 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     if frame[17] < USER_BASE || frame[17] >= USER_TOP || frame[20] >= USER_TOP ||
        (frame[19] & 0x7200) != 0x200 { return terminate_fault(13, 0); }
     if frame[15] == 32 { return avis_deadline(elapsed,frame,buf,0,states,procs); }
-    let a = frame[9];
-    let b = frame[10];
-    let c = frame[11];
-    let d = frame[5];
+    // Linux open(path, flags, mode) is openat(AT_FDCWD, path, flags, mode).
+    let a = if legacy_open { 0xffffff9c as u64 } else { frame[9] };
+    let b = if legacy_open { frame[9] } else { frame[10] };
+    let c = if legacy_open { frame[10] & ~32768 } else { frame[11] };
+    let d = if legacy_open { frame[11] } else { frame[5] };
     var result = -38;
     if win_image {
         result = -1;
@@ -366,11 +368,38 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         }
     } else if number == 0x415a {
         result = audit_read(a,b,c);
+    } else if (virtual_fd(a) && (number == 19 || number == 20)) ||
+              (number == 19 && console_boot && disk_boot && !ram_boot && a >= 3 && a < FD_CAP && handles[a as i64].node != 0) {
+        result = file_vector(buf,procs,number,a,b,c);
+    } else if virtual_fd(a) && (number == 0 || number == 1 || number == 3 || number == 5 || number == 72) {
+        result = device_io(buf,number,a as i64,b,c);
     } else if !class_allowed(number,a) { result = -1; }
     else if console_boot && fs_boot && (number == 258 || number == 263 ||
         number == 264 || number == 266 || number == 77) { result = -30; }
+    else if number == 290 && (task_allow & 16) != 0 { result = event_open(procs,a,b); }
+    else if number == 7 { result = net_poll(buf,procs,a,b,c); }
+    else if number == 23 { result = net_select(buf,procs,a,b,c,d,frame[7]); }
     else if number == 39 { result = who+1; }
     else if number == 63 { result = os_name(buf,a); }
+    else if stream_boot && number == 0 && a >= 3 && a < FD_CAP && handles[a as i64].node == 2 {
+        result = stream_read(buf,procs[DISK_AT..procs.len],a as i64,b,c);
+    }
+    else if number == 16 && console_boot && a < 3 { result = terminal_info(buf,a,b,c); }
+    else if number == 262 && console_boot && a < 3 && d == 0x1000 {
+        // newfstatat(fd, "", ..., AT_EMPTY_PATH) on a terminal.
+        result = -9;
+        if (stdio_open & (1 << (a as i64))) != 0 {
+            result = -14;
+            if user_span(buf,b,1,false) {
+                result = -20;
+                if buf[copy_source(buf,b as i64)] == 0 { result = console_stat(buf,a,c); }
+            }
+        }
+    }
+    // The BIOS terminal uses the same standard descriptors as AVFS.
+    else if number == 72 && console_boot && disk_boot && a < 3 { result = avfs_fcntl(procs,a,b,c); }
+    // One primary group, no supplemental group list to copy.
+    else if number == 115 && console_boot { result = if (a & 0x80000000) != 0 { -22 } else { 0 }; }
     else if number == 72 && !disk_boot && fs_count > 0 && !is_socket(a) { result = avfs_fcntl(procs,a,b,c); }
     else if number == 79 { result = root_name(buf,a,b); }
     else if number == 204 {
@@ -387,6 +416,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
             }
         }
     }
+    else if number == 228 && a == 0 && disk_boot && !ram_boot { result = realtime(buf,b); }
     else if number == 228 { result = uptime(buf,a,b); }
     else if number == 35 || number == 230 {
         result = if number == 35 { sleep_request(buf,1,0,a) } else { sleep_request(buf,a,b,c) };
@@ -406,13 +436,14 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
     else if number == 95 { result = creation_mask as i64; creation_mask = a & 511; }
     else if number == 110 { result = procs[who*STRIDE+1]; }
     else if number == 14 { result = signals(buf,a,b,c,d); }
-    else if !disk_boot && ((number >= 41 && number <= 52) ||
-        (is_socket(a) && (number == 0 || number == 1 || number == 3))) {
+    else if (number >= 41 && number <= 52) || number == 54 || number == 55 ||
+        (is_socket(a) && (number == 0 || number == 1 || number == 3 || number == 72)) {
         result = local_socket(buf,procs,number,a,b,c,d,frame[7],frame[6]);
         // Blocking calls restart at the verified two-byte SYSCALL instruction.
         // Bound retries even if the peer never runs or exits without sending.
         let retry = who*STRIDE+4;
-        if result == -11 && family && procs[retry] < 16 && frame[17] >= USER_BASE+2 {
+        if result == -11 && family && is_socket(a) && procs[handles[a as i64].pos+14] == 0 &&
+           !select_wire(handles[a as i64].pos) && procs[retry] < 16 && frame[17] >= USER_BASE+2 {
             let ip = frame[17] as i64;
             let x = copy_source(buf,ip-2);
             let y = copy_source(buf,ip-1);
@@ -443,9 +474,9 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         if b == 0 { result = fork_process(buf,states,procs,frame,a,if a == 17 { 0 } else { d }); }
     } else if number == EXEC_WIN && (b != 0 || c != 0 || d != 0) {
         result = -22;
-    } else if number == 59 || number == EXEC_WIN {
+    } else if number == 59 || number == EXEC_WIN || number == EXEC_BUFFER {
         result = replace_image(buf,states,procs,frame,a,b,c);
-        if packed { tmp_release(buf,states); }
+        if packed || number == EXEC_BUFFER { tmp_release(buf,states); }
         for j in STRIDE { procs[TASKS*STRIDE+j] = 0; }
         if !family { for j in KEY_AT { procs[j] = 0; } }
         if result == 0 { return 0; }
@@ -453,7 +484,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         result = -22;
         if d == 0 { result = wait_child(buf,procs,a,b,c); }
         if procs[who*STRIDE] == WAIT { return 2; }
-    } else if pie && number == 20 {
+    } else if (pie || console_boot) && number == 20 {
         result = console_vector(buf,a,b,c);
     } else if fs_count > 0 && mode_call(number) {
         result = path_mode(buf,buf[fs_start..fs_start+fs_size],number,a,b,c);
@@ -472,11 +503,21 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         }
     } else if (number == 257 || number == 437) && fs_count > 0 {
         result = open_request(buf,buf[fs_start..fs_start+fs_size],number,a,b,c,d);
-    } else if number == 0 && a == 0 {
+    } else if number == 0x415d {
+        result = -1;
+        if console_boot && who == 0 && (task_allow & 1) != 0 && (!family || !has_peer(procs)) {
+            result = -9;
+            if (stdio_open & 3) == 3 { result = private_view(buf,a,b,c,d); }
+        }
+    } else if number == 0x415c && (!console_boot || (task_allow & 1) == 0 || who != 0) {
+        result = -1;
+    } else if number == 0x415c && (a != 0 || d != 0) { result = -22; }
+    else if number == 0x415c && (stdio_open & 1) == 0 { result = -9; }
+    else if (number == 0 || number == 0x415c) && a == 0 {
         if console_boot {
             result = -11;
             if who == 0 && (!family || !has_peer(procs)) {
-                result = terminal_read(buf,b,c);
+                result = terminal_read(buf,b,c,number == 0);
                 // Do not renew explicit lower quotas, short reads, interrupts,
                 // overlong input, empty lines or reads that failed validation.
                 if result > 1 && tick_cap == TICK_CEILING && elapsed-command_start < TICK_CEILING {
@@ -484,6 +525,8 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
                     sleep_charge = 0;
                     spent = 0;
                 }
+            } else if number == 0 && foreground_reader(procs) {
+                result = terminal_read(buf,b,c,true);
             }
         } else { result = read_keys(buf,b,c); }
     } else if number == 0 || number == 3 || number == 8 || (number == 5 && a >= 3) {
@@ -523,7 +566,7 @@ export fn avis_app_event(frame: u64[:], buf: u8[:], elapsed: u64, states: u8[:],
         result = -38;
     }
     if result >= 0 && a >= 3 && a < FD_CAP &&
-       (number == 0 || number == 1 || number == 3 || number == 8 || number == 217) {
+       (number == 0 || number == 1 || number == 3 || number == 8 || number == 19 || number == 217) {
         share_file(procs,a as i64,-1,number == 3);
     }
     if console_boot && (result == -1 || result == -13 || result == -30) {

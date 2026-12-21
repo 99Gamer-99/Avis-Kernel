@@ -170,3 +170,96 @@ ps2_next:
 vga_pos: .long 0
 vga_active: .byte 0
 .section .note.GNU-stack,"",@progbits
+
+/* Private TTY sheet. CRTC register 9 controls the scan lines per text cell.
+ * Save the active font height before QR display and clear the entire used
+ * range before restoring the ordinary 80x25 view. No COM1 mirroring. */
+.bss
+saved_height: .byte 0
+saved_cursor: .byte 0
+.text
+.globl vga_sheet
+.type vga_sheet,@function
+vga_sheet:
+    cmpb $0,vga_active(%rip)
+    je .Lnoscreen
+    mov $0x3d4,%dx
+    mov $9,%al
+    out %al,%dx
+    inc %dx
+    in %dx,%al
+    mov %al,saved_height(%rip)
+    and $0xe0,%al
+    or %dil,%al
+    out %al,%dx
+    dec %dx
+    mov $10,%al
+    out %al,%dx
+    inc %dx
+    in %dx,%al
+    mov %al,saved_cursor(%rip)
+    or $32,%al
+    out %al,%dx
+    mov $0x0720,%eax
+    cmp $15,%edi
+    je .Lpaint
+    mov $0x7020,%eax
+.Lpaint:
+    mov $0xb8000,%edi
+    mov $5360,%ecx
+    rep stosw
+    xor %eax,%eax
+    ret
+.Lnoscreen:
+    mov $-19,%rax
+    ret
+.size vga_sheet,.-vga_sheet
+
+.globl vga_mark
+.type vga_mark,@function
+vga_mark:
+    cmp $5360,%rdi
+    jae 1f
+    mov %si,0xb8000(,%rdi,2)
+1:  ret
+.size vga_mark,.-vga_mark
+
+.globl vga_hide
+.type vga_hide,@function
+vga_hide:
+    mov $0xb8000,%edi
+    mov $5360,%ecx
+    mov $0x0720,%eax
+    rep stosw
+    mov $0x3d4,%dx
+    mov $9,%al
+    out %al,%dx
+    inc %dx
+    mov saved_height(%rip),%al
+    out %al,%dx
+    dec %dx
+    mov $10,%al
+    out %al,%dx
+    inc %dx
+    mov saved_cursor(%rip),%al
+    out %al,%dx
+    movl $0,vga_pos(%rip)
+    ret
+.size vga_hide,.-vga_hide
+
+/* Fixed terminal controls and validated printable bytes only. */
+.globl tty_tx
+.type tty_tx,@function
+tty_tx:
+    mov $COM1+5,%dx
+    mov $65536,%ecx
+1:  in %dx,%al
+    test $32,%al
+    jnz 2f
+    loop 1b
+    ret
+2:  mov $COM1,%dx
+    mov %dil,%al
+    out %al,%dx
+    ret
+.size tty_tx,.-tty_tx

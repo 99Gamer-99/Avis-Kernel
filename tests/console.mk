@@ -352,6 +352,11 @@ system-transfer-test: build/avis-system.img
 	put_file "$$d/before" build/merhaba.exe /d/test "$$d/rival"; \
 	dd if="$$d/with" of="$$d/rival" bs=512 skip=2048 seek=2048 count=15360 conv=notrunc status=none; \
 	reject get_file "$$d/rival" /d/test "$$d/bad"; grep -Fxq 'Conflicting AD03 generations' "$$d/reason"; \
+	python3 -B tests/disk_tools.py link-pair "$$template" "$$d/tied-link"; \
+	reject get_file "$$d/tied-link" /other "$$d/bad"; grep -Fxq 'Conflicting AD03 generations' "$$d/reason"; \
+	$(RM) "$$d/tied-link"; \
+	cp "$$d/rival" "$$img"; start_disk; line 'cat /d/not'; line 'write /new value'; logout; \
+	test "$$(grep -c '^Hata 5 ' "$$log")" = 2; cmp "$$img" "$$d/rival"; \
 	printf X | dd of="$$d/rival" bs=1 seek=1048576 conv=notrunc status=none; \
 	get_file "$$d/rival" /d/test "$$d/fallback"; cmp "$$d/fallback" build/merhaba.exe; \
 	slots=$$d/slots; cp "$$template" "$$img"; start_disk; \
@@ -367,4 +372,4 @@ system-transfer-test: build/avis-system.img
 	$(RM) "$$slots" "$$d/last" "$$d/pad" "$$d/pad-out" "$$d/capacity"; \
 	$(RM) "$$d/before" "$$d/with" "$$d/elf" "$$d/both" "$$d/pe" "$$d/text" "$$d/empty" "$$d/zero" "$$d/zero-out" \
 	    "$$d/bytes" "$$d/bytes-out" "$$d/final" "$$d/reason" "$$d/link" "$$d/rival" "$$d/fallback"; \
-	clean_vm; echo 'Offline transfer OK, 4 boots, ELF, PE, restricted mode, packed slot reuse, binary round trip, 32 slots, byte limit, 20 rejections and fallback'
+	clean_vm; echo 'Offline transfer OK, 5 boots, ELF, PE, restricted mode, packed slot reuse, binary round trip, 32 slots, byte limit, 21 rejections, conflicting banks unchanged and fallback'

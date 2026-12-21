@@ -14,7 +14,11 @@ _start:
     cmpw $64,(%rax)
     sete %dil
 1:
+#ifdef AVIS_LOGIN
+    call login_shell
+#else
     call shell
+#endif
     mov %rax,%rdi
     jmp .Lexit
 

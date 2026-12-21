@@ -218,7 +218,7 @@ fn vm_map(buf: u8[:], states: u8[:], va: u64, size: u64, prot: u64,
     var left = 0;
     if (flags & 32) == 0 {
         if fd < 3 || fd >= FD_CAP || handles[fd as i64].node == 0 { return -9; }
-        if disk_boot { return -19; }
+        if disk_boot || (stream_boot && handles[fd as i64].node == 2) { return -19; }
         let file = nodes[handles[fd as i64].node-1];
         if file.kind != 1 && file.kind != 5 { return -19; }
         if !permits(fd as i64,FD_READ | FD_MAP) { return -13; }
