@@ -22,6 +22,13 @@ struct Flow {
     remote_ip: i64 = 0,
     remote_port: i64 = 0,
     opening: bool = false,
+    listening: bool = false,
+    // Nonzero only between a passive SYN and the final ACK.
+    parent: i64 = 0,
+    read_closed: bool = false,
+    write_closed: bool = false,
+    fin_sent: bool = false,
+    fin_pending: bool = false,
     failure: i64 = 0,
     reported: bool = false,
     retry_at: u64 = 0,
@@ -66,13 +73,24 @@ fn next_frame(wire_buffer: u8[:], mem: u8[:]) -> i64 {
     }
     let n = nic_recv(mem[0]);
     if n < 42 { return n; }
+    // A complete peer tuple takes precedence over the listening port.
+    var listener = -1;
     for peer in flows.len {
         if peer == selected || flows[peer].wire_owner == 0 { continue; }
         let dest = flows[peer];
+        if dest.listening {
+            if dest.local_port == get_be(mem,36) { listener = peer; }
+            continue;
+        }
         if packet_body(mem,n,dest.protocol,dest.local_port,dest.remote_port,dest.remote_ip) >= 0 {
             park_frame(wire_buffer,peer,mem,n);
             return 0;
         }
+    }
+    if listener >= 0 && n >= 54 && (mem[47] & 23) == 2 &&
+       packet_body(mem,n,TCP,get_be(mem,36),get_be(mem,34),get_ip(mem,26)) >= 0 {
+        park_frame(wire_buffer,listener,mem,n);
+        return 0;
     }
     return n;
 }
@@ -161,7 +179,7 @@ fn arp_receive(mem: u8[:], length: i64) -> bool {
 // Payload has already been copied into the private TX slot.
 fn transmit(mem: u8[:], flags: i64, bytes: i64) -> i64 {
     let tx = mem[1536..1536+PACKET];
-    let hlen = if flows[selected].protocol == UDP { 8 } else { if flags == 2 { 24 } else { 20 } };
+    let hlen = if flows[selected].protocol == UDP { 8 } else { if (flags & 2) != 0 { 24 } else { 20 } };
     let size = hlen+bytes;
     for i in 34+hlen { tx[i] = 0; }
     ether(mem,tx,0x800,false);
@@ -188,7 +206,7 @@ fn transmit(mem: u8[:], flags: i64, bytes: i64) -> i64 {
         tx[46] = (hlen*4) as u8;
         tx[47] = flags as u8;
         set_be(tx,48,5840);
-        if flags == 2 { set_ip(tx,54,0x020405b4); }
+        if (flags & 2) != 0 { set_ip(tx,54,0x020405b4); }
         set_be(tx,50,net_sum(tx,34,size,pseudo(TCP,size,ip)));
     }
     return nic_send(tx[0],34+size);
@@ -220,12 +238,88 @@ fn serial_ok(flags: i64, seq: i64, want: i64) -> bool {
     return (flags & 2) == 0 && seq == want;
 }
 
+// A listener uses one channel for ARP and new SYNs. Established children
+// keep their own channel and outlive the listener after accept. No endpoint
+// or slot is reserved for malformed frames, a full queue or a duplicate SYN.
+fn receive_syn(p: u8[:], mem: u8[:], n: i64) -> i64 {
+    let owner = selected;
+    let server = flows[owner];
+    let at = server.wire_owner;
+    if n < 54 || (mem[47] & 63) != 2 || backlog_full(p,at) { return 1; }
+    let remote = get_be(mem,34);
+    let ip = get_ip(mem,26);
+    if ip < 0x01000000 || ip >= 0xe0000000 || ip == SELF_IP || ip>>24 == 127 || remote == 0 { return 1; }
+    let start = packet_body(mem,n,TCP,server.local_port,remote,ip);
+    if start < 0 || start != 14+get_be(mem,16) { return 1; }
+    var free = -1;
+    for i in flows.len {
+        let dest = flows[i];
+        if dest.wire_owner == 0 { free = i; }
+        else if dest.local_port == server.local_port && dest.remote_ip == ip &&
+                dest.remote_port == remote && dest.protocol == TCP { return 1; }
+    }
+    if free < 0 { return 1; }
+    var seeds: u64[2] = [0;2];
+    if !random_pair(seeds) { return -5; }
+    let seq = (seeds[1] & 0xffffffff) as i64;
+    clear_pair(seeds[0]);
+    let child = net_alloc(p,1);
+    if child < 0 { return 1; }
+    p[at+21] += 1;
+    selected = free;
+    flows[free].wire_owner = child;
+    flows[free].protocol = TCP;
+    flows[free].parent = at;
+    flows[free].opening = true;
+    flows[free].local_port = server.local_port;
+    flows[free].remote_ip = ip;
+    flows[free].remote_port = remote;
+    flows[free].rcv = (get_ip(mem,38)+1) & 0xffffffff;
+    flows[free].snd = seq;
+    let bank = p[wire_slot()..wire_slot()+CHANNEL];
+    for j in 6 { bank[MAC_AT+j] = mem[MAC_AT+j]; }
+    let sent = transmit(bank,18,0);
+    flows[free].failure = sent;
+    flows[free].retry_at = nic_ticks()+50;
+    flows[free].snd = (seq+1) & 0xffffffff;
+    selected = owner;
+    return 1;
+}
+
+fn send_fin(mem: u8[:]) -> i64 {
+    let rc = transmit(mem,17,0);
+    if rc != 0 { return rc; }
+    flows[selected].snd = (flows[selected].snd+1) & 0xffffffff;
+    flows[selected].fin_sent = true;
+    flows[selected].fin_pending = true;
+    flows[selected].attempts = 0;
+    flows[selected].retry_at = nic_ticks()+50;
+    return 0;
+}
+
+fn wire_shutdown(p: u8[:], how: u64) -> i64 {
+    // Consume an ACK already in the ring before deciding to defer FIN.
+    if flows[selected].pending_tx != 0 { wire_pump(p); }
+    let flow = flows[selected];
+    if flow.opening || flow.failure != 0 { return -107; }
+    if how != 0 && !flow.write_closed {
+        if flow.pending_tx == 0 {
+            let rc = send_fin(p[wire_slot()..wire_slot()+CHANNEL]);
+            if rc != 0 { return rc; }
+        }
+        flows[selected].write_closed = true;
+    }
+    if how != 1 { flows[selected].read_closed = true; }
+    return 0;
+}
+
 // Poll and blocking I/O use the same state machine. Neither switching
 // descriptors nor processing an ACK may overwrite an unread payload.
 fn wire_step(p: u8[:], mem: u8[:]) -> i64 {
     let n = next_frame(p,mem);
     if n <= 0 { return n; }
     if arp_receive(mem,n) { return 1; }
+    if flows[selected].listening { return receive_syn(p,mem,n); }
     let flow = flows[selected];
     let start = packet_body(mem,n,flow.protocol,flow.local_port,flow.remote_port,flow.remote_ip);
     if start < 0 { return 1; }
@@ -234,30 +328,47 @@ fn wire_step(p: u8[:], mem: u8[:]) -> i64 {
         let flags = mem[47] as i64;
         let seq = get_ip(mem,38);
         if (flags & 4) != 0 {
-            if flow.opening {
+            if flow.opening && flow.parent == 0 {
                 if (flags & 16) != 0 && get_ip(mem,42) == flow.snd { return -111; }
             } else if seq == flow.rcv { return -104; }
             return 1;
         }
-        if (flags & 16) == 0 || get_ip(mem,42) != flow.snd { return 1; }
-        if flow.opening {
+        if (flags & 16) == 0 { return 1; }
+        // Full duplex: data may have crossed the segment or FIN still in
+        // flight. Accept only an ACK inside [SND.UNA,SND.NXT] modulo 2^32.
+        // Only a cumulative ACK through SND.NXT retires the retry buffer.
+        let unacked = (flow.snd+0x100000000-get_ip(mem,42)) & 0xffffffff;
+        let outstanding = if flow.fin_pending { 1 } else { flow.pending_tx };
+        if unacked > outstanding { return 1; }
+        if flow.opening && flow.parent == 0 {
             if (flags & 3) != 2 || count != 0 { return 1; }
             flows[selected].peer_window = get_be(mem,48);
             flows[selected].rcv = (seq+1) & 0xffffffff;
             flows[selected].opening = false;
             return transmit(mem,16,0);
         }
+        if flow.opening {
+            if !serial_ok(flags,seq,flow.rcv) { return 1; }
+            p[flow.parent+21] -= 1;
+            queue_child(p,flow.parent,flow.wire_owner);
+            flows[selected].parent = 0;
+            flows[selected].opening = false;
+        }
         if !serial_ok(flags,seq,flow.rcv) {
             if transmit(mem,16,0) != 0 { return -5; }
             return 1;
         }
-        flows[selected].pending_tx = 0;
-        flows[selected].peer_window = get_be(mem,48);
+        if unacked == 0 {
+            flows[selected].pending_tx = 0;
+            flows[selected].fin_pending = false;
+            flows[selected].peer_window = get_be(mem,48);
+        }
         if count == 0 && (flags & 1) == 0 { return 1; }
         if flow.unread != 0 || flow.eof_rx { return transmit(mem,16,0); }
         flows[selected].eof_rx = (flags & 1) != 0;
         flows[selected].rcv = (flow.rcv+count+(flags & 1)) & 0xffffffff;
         if transmit(mem,16,0) != 0 { return -5; }
+        if flow.read_closed { return 1; }
     }
     flows[selected].empty_datagram = flow.protocol == UDP && count == 0;
     flows[selected].unread = count;
@@ -268,28 +379,35 @@ fn wire_step(p: u8[:], mem: u8[:]) -> i64 {
 
 fn wire_retry(mem: u8[:]) -> i64 {
     let flow = flows[selected];
-    if (!flow.opening && flow.pending_tx == 0) || nic_ticks() < flow.retry_at { return 0; }
+    if flow.write_closed && flow.pending_tx == 0 && !flow.fin_sent { return send_fin(mem); }
+    if (!flow.opening && !flow.fin_pending && flow.pending_tx == 0) || nic_ticks() < flow.retry_at { return 0; }
     if flow.attempts >= 3 { return -110; }
     let len = flow.pending_tx;
     for j in len { mem[1536+54+j] = mem[3104+j]; }
-    let back = if flow.opening { 1 } else { len };
+    let back = if flow.opening || flow.fin_pending { 1 } else { len };
     flows[selected].snd = (flow.snd+0x100000000-back) & 0xffffffff;
-    let status = transmit(mem,if flow.opening { 2 } else { 24 },len);
+    let syn = if flow.parent != 0 { 18 } else { 2 };
+    let status = transmit(mem,if flow.opening { syn } else { if flow.fin_pending { 17 } else { 24 } },len);
     flows[selected].snd = flow.snd;
     flows[selected].attempts += 1;
-    flows[selected].retry_at = nic_ticks()+50;
+    // For an outgoing connection the host may still be waiting for the
+    // remote handshake. Retry at 1, 3 and 7 s before the 15 s deadline.
+    // Keep the short timeout for passive slots, data and FIN.
+    let active = console_boot && flow.opening && flow.parent == 0;
+    let delay = if active { (100 as u64) << (flow.attempts+1) } else { 50 as u64 };
+    flows[selected].retry_at = nic_ticks()+delay;
     return status;
 }
 
 fn readable(flow: Flow) -> bool {
-    return flow.unread != 0 || flow.empty_datagram || flow.eof_rx;
+    return flow.unread != 0 || flow.empty_datagram || flow.eof_rx || flow.read_closed;
 }
 
-fn wire_events(p: u8[:]) -> i64 {
+fn wire_pump(p: u8[:]) {
     let mem = p[wire_slot()..wire_slot()+CHANNEL];
     for round in 16 {
         if flows[selected].failure != 0 { break; }
-        if readable(flows[selected]) && flows[selected].pending_tx == 0 { break; }
+        if readable(flows[selected]) && flows[selected].pending_tx == 0 && !flows[selected].fin_pending { break; }
         let status = wire_step(p,mem);
         if status < 0 { flows[selected].failure = status; }
         if status <= 0 { break; }
@@ -298,12 +416,37 @@ fn wire_events(p: u8[:]) -> i64 {
         let retry = wire_retry(mem);
         if retry < 0 { flows[selected].failure = retry; }
     }
-    let flow = flows[selected];
+}
+
+// Advance pending handshakes even when the caller polls only the server.
+// Restore selected after servicing another slot, including on reset/timeout.
+fn wire_events(p: u8[:]) -> i64 {
+    let owner = selected;
+    wire_pump(p);
+    let flow = flows[owner];
     if flow.failure != 0 { return 28; }
+    if flow.listening {
+        let at = flow.wire_owner;
+        for i in flows.len {
+            if flows[i].parent != at { continue; }
+            selected = i;
+            wire_pump(p);
+            if flows[i].failure != 0 && flows[i].parent == at {
+                p[at+21] -= 1;
+                detach(p,flows[i].wire_owner);
+            }
+            selected = owner;
+        }
+        return if p[at+10] != 0 { 1 } else { 0 };
+    }
     if flow.opening { return 0; }
     var result = if flow.protocol == UDP || (flow.pending_tx == 0 && flow.peer_window > 0) { 4 } else { 0 };
     if readable(flow) { result |= 1; }
-    if flow.eof_rx { result |= 8192; }
+    if flow.write_closed { result &= ~4; }
+    if flow.eof_rx || flow.read_closed {
+        result |= 8192;
+        if flow.write_closed { result |= 16; }
+    }
     return result;
 }
 
@@ -317,7 +460,9 @@ fn wire_pause() -> bool {
 }
 
 fn wire_wait(p: u8[:], want: i64, immediate: bool) -> i64 {
-    let end = nic_ticks()+(if console_boot { 500 as u64 } else { 5 as u64 });
+    let active = flows[selected].opening && flows[selected].parent == 0;
+    let timeout = if active { 1500 as u64 } else { 500 as u64 };
+    let end = nic_ticks()+(if console_boot { timeout } else { 5 as u64 });
     for spin in 2000000 {
         let events = wire_events(p);
         if flows[selected].failure != 0 { return flows[selected].failure; }
@@ -331,7 +476,7 @@ fn wire_wait(p: u8[:], want: i64, immediate: bool) -> i64 {
 
 fn wire_close(mem: u8[:]) {
     let flow = flows[selected];
-    if flow.protocol == TCP && !flow.opening && flow.failure == 0 && flow.rcv != 0 {
+    if flow.protocol == TCP && !flow.listening && !flow.opening && !flow.fin_sent && flow.failure == 0 {
         if transmit(mem,17,0) == 0 { flows[selected].snd = (flow.snd+1) & 0xffffffff; }
     }
     flows[selected] = Flow { .. };
@@ -352,7 +497,12 @@ fn wire_drain(p: u8[:]) {
 
 fn wire_open(wire_buffer: u8[:], at: i64, kind: i64, ip: i64, port: i64, immediate: bool) -> i64 {
     // Keep the diagnostic net-double contract (third connect is EBUSY).
-    let limit = if net_port != 0 { 2 } else { flows.len };
+    let limit = if net_port != 0 && kind != 0 { 2 } else { flows.len };
+    if kind == 0 {
+        for i in flows.len {
+            if flows[i].local_port == port && flows[i].protocol == TCP { return -98; }
+        }
+    }
     if NET+ENDPOINTS*SLOT > WIRE_AT || WIRE_AT+flows.len*CHANNEL > DISK_AT || DATA_AT+PACKET > CHANNEL { return -12; }
     var other = -1;
     selected = 0;
@@ -368,7 +518,9 @@ fn wire_open(wire_buffer: u8[:], at: i64, kind: i64, ip: i64, port: i64, immedia
     flows[selected].wire_owner = at;
     flows[selected].remote_ip = ip;
     flows[selected].remote_port = port;
-    flows[selected].protocol = if kind == 1 { TCP } else { UDP };
+    flows[selected].protocol = if kind == 2 { UDP } else { TCP };
+    flows[selected].listening = kind == 0;
+    flows[selected].opening = kind == 1;
     var random: u64[2] = [0;2];
     if !random_pair(random) { return -5; }
     port_seed = (port_seed+1+(random[0] & 8191) as i64)%16384;
@@ -395,12 +547,12 @@ fn wire_open(wire_buffer: u8[:], at: i64, kind: i64, ip: i64, port: i64, immedia
     } else {
         for j in 6 { mem[MAC_AT+j] = wire_buffer[WIRE_AT+other*CHANNEL+MAC_AT+j]; }
     }
+    if kind == 0 { flows[selected].local_port = port; return 0; }
     if kind == 2 { return 0; }
-    flows[selected].opening = true;
     flows[selected].snd = seq;
     if transmit(mem,2,0) != 0 { return -5; }
     flows[selected].snd = (seq+1) & 0xffffffff;
-    flows[selected].retry_at = nic_ticks()+50;
+    flows[selected].retry_at = nic_ticks()+(if console_boot { 100 as u64 } else { 50 as u64 });
     if immediate { return -115; }
     return wire_wait(wire_buffer,4,false);
 }
@@ -412,6 +564,7 @@ fn wire_io(buf: u8[:], p: u8[:], op: u64, ptr: u64, n: u64, immediate: bool, pee
     let udp = flows[selected].protocol == UDP;
     if n == 0 && !udp { return 0; }
     if op == 1 || op == 44 {
+        if flows[selected].write_closed { return -32; }
         if udp && n > 1472 { return -90; }
         let wait = wire_wait(p,4,immediate);
         if wait != 0 { return wait; }

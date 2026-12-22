@@ -3,7 +3,10 @@ import src.wire;
 // AF_INET descriptors share their endpoint state across fork.
 // Eight fixed slots just before the per-flow buffers. Offset 0 type,
 // 1 reference count, 2 peer, 3 listening, 4 port, 6 sender, 8 unread,
-// 10 pending accept, 11 peer closed, 14 nonblock, 15 NODELAY, 32 payload. Ports stored in wire order.
+// 10 queue head, 11 peer FIN, 12 peer port, 14 nonblock, 15 NODELAY,
+// 16 queue tail, 17/18 local read/write shutdown, 19 bind scope
+// (0 loopback, 1 virtio, 2 wildcard), 20 accepted, 21 pending SYNs,
+// 32 payload. Endpoint ports are stored in wire order.
 let NET = 17*STRIDE;
 let ENDPOINTS = 8;
 let SLOT = 576;
@@ -33,6 +36,12 @@ fn socket_id(at: i64) -> u8 { return ((at-NET)/SLOT+1) as u8; }
 recursive fn detach(p: u8[:], at: i64) {
     p[at+1] -= 1;
     if p[at+1] != 0 { return; }
+    if p[at+3] != 0 {
+        // A SYN awaiting its last ACK has no user descriptor yet.
+        for i in flows.len {
+            if flows[i].parent == at { detach(p,flows[i].wire_owner); }
+        }
+    }
     if select_wire(at) { wire_close(p[wire_slot()..wire_slot()+CHANNEL]); }
     let peer = p[at+2] as i64;
     if peer != 0 && p[at] == 1 {
@@ -40,8 +49,10 @@ recursive fn detach(p: u8[:], at: i64) {
         p[endpoint(peer)+11] = 1;
     }
     let queued = p[at+10] as i64;
+    let second = p[at+16] as i64;
     for j in SLOT { p[at+j] = 0; }
     if queued != 0 { detach(p,endpoint(queued)); }
+    if second != 0 { detach(p,endpoint(second)); }
 }
 
 fn net_fd() -> i64 {
@@ -71,7 +82,10 @@ fn socket_port(buf: const u8[:], ptr: u64, size: u64, bind: bool) -> i64 {
     if elf16(address,0) != 2 { return -97; }
     let ip = get_ip(address,4);
     if ip != 0x7f000001 {
-        if bind { return if ip == 0 && get_be(address,2) == 0 { 0 } else { -99 }; }
+        if bind {
+            if ip != SELF_IP && ip != 0 { return -99; }
+            return elf16(address,2);
+        }
         if ip < 0x01000000 || ip >= 0xe0000000 || ip>>24 == 127 || ip == SELF_IP { return -101; }
         if get_be(address,2) == 0 { return -22; }
         return (ip<<16) | get_be(address,2);
@@ -96,7 +110,7 @@ fn socket_name(buf: u8[:], port: i64, ip: i64, address: u64, length: u64) -> i64
 fn locate(p: const u8[:], port: i64, kind: i64) -> i64 {
     for i in ENDPOINTS {
         let at = NET+i*SLOT;
-        if p[at] == kind && port != 0 && elf16(p,at+4) == port { return at; }
+        if p[at] == kind && p[at+20] == 0 && port != 0 && elf16(p,at+4) == port { return at; }
     }
     return -111;
 }
@@ -108,6 +122,63 @@ fn auto_port(p: u8[:], at: i64) -> i64 {
         if locate(p,port,p[at]) < 0 { short_store(p,at+4,port); return 0; }
     }
     return -98;
+}
+
+// Count both completed connections and reservations for passive opens.
+// The first and second queue entries each own a reference until accept.
+fn backlog_full(p: const u8[:], at: i64) -> bool {
+    var used = p[at+21] as i64;
+    if p[at+10] != 0 { used += 1; }
+    if p[at+16] != 0 { used += 1; }
+    return used >= p[at+3];
+}
+
+fn queue_child(p: u8[:], at: i64, child: i64) {
+    p[child+20] = 1;
+    p[child+15] = p[at+15];
+    if p[at+10] == 0 { p[at+10] = socket_id(child); }
+    else { p[at+16] = socket_id(child); }
+}
+
+fn peer_name(buf: u8[:], p: const u8[:], at: i64, name: u64, size: u64) -> i64 {
+    if select_wire(at) {
+        let flow = flows[selected];
+        if flow.listening || flow.opening { return -107; }
+        return socket_name(buf,flow.remote_port,flow.remote_ip,name,size);
+    }
+    let port = elf16(p,at+12);
+    if port == 0 { return -107; }
+    return socket_name(buf,port,0x7f000001,name,size);
+}
+
+fn take_connection(buf: u8[:], p: u8[:], at: i64, name: u64, size: u64, flags: u64) -> i64 {
+    if (flags & ~0x80800) != 0 || p[at+3] == 0 { return -22; }
+    if p[at+10] == 0 && select_wire(at) {
+        let err = wire_wait(p,1,p[at+14] != 0);
+        if err < 0 { return err; }
+    }
+    if p[at+10] == 0 { return -11; }
+    let fd = net_fd();
+    if fd < 0 { return fd; }
+    let child = endpoint(p[at+10]);
+    // A bad address must not consume the pending connection or an fd.
+    if name != 0 {
+        let err = peer_name(buf,p,child,name,size);
+        if err != 0 { return err; }
+    }
+    p[at+10] = p[at+16];
+    p[at+16] = 0;
+    p[child+14] = if (flags & 2048) != 0 { 1 } else { 0 };
+    handles[fd] = Handle { 0,child,(flags & 0x80000) != 0,0 };
+    return fd;
+}
+
+fn local_payload(buf: const u8[:], p: u8[:], at: i64, to: i64, b: u64, c: u64) -> i64 {
+    if !user_span(buf,b,c,false) { return -14; }
+    for j in c as i64 { p[to+32+j] = buf[copy_source(buf,(b as i64)+j)]; }
+    short_store(p,to+6,elf16(p,at+4));
+    short_store(p,to+8,c as i64);
+    return c as i64;
 }
 
 fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u64, e: u64, f: u64) -> i64 {
@@ -150,6 +221,39 @@ fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u6
     if kind == 3 { return event_io(buf,p,at,op,b,c); }
     if op == 54 || op == 55 { return socket_option(buf,p,at,op,b,c,flags,e); }
     let nonblock = p[at+14] != 0;
+    if op == 43 || op == 288 {
+        return take_connection(buf,p,at,b,c,if op == 288 { flags } else { 0 });
+    }
+    if op == 52 { return peer_name(buf,p,at,b,c); }
+    if op == 48 {
+        if b > 2 { return -22; }
+        if kind != 1 || p[at+3] != 0 { return -107; }
+        if select_wire(at) { return wire_shutdown(p,b); }
+        if peer == 0 { return -107; }
+        if b != 1 { p[at+17] = 1; }
+        if b != 0 {
+            p[at+18] = 1;
+            let remote = endpoint(peer);
+            p[remote+11] = 1;
+        }
+        return 0;
+    }
+    if op == 51 && (p[at+3] != 0 || !select_wire(at)) {
+        if p[at+19] != 0 {
+            return socket_name(buf,get_be(p,at+4),if p[at+19] == 1 { SELF_IP } else { 0 },b,c);
+        }
+        return socket_name(buf,local,0x7f000001,b,c);
+    }
+    if op == 50 {
+        if kind != 1 || local == 0 || peer != 0 || p[at+11] != 0 || p[at+20] != 0 { return -22; }
+        if p[at+19] != 0 && p[at+3] == 0 {
+            let status = start_route(p,at,0,get_be(p,at+4),false);
+            if status != 0 { return status; }
+        }
+        p[at+3] = if b > 1 { 2 } else { 1 };
+        return 0;
+    }
+    if p[at+3] != 0 { return if op == 42 || op == 49 { -22 } else { -107 }; }
     if op == 44 && kind == 2 && e != 0 {
         if (flags & ~0x4140) != 0 { return -95; }
         let dest = socket_port(buf,e,f,false);
@@ -165,7 +269,6 @@ fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u6
     if select_wire(at) {
         let flow = flows[selected];
         if op == 51 { return socket_name(buf,flow.local_port,SELF_IP,b,c); }
-        if op == 52 { return socket_name(buf,flow.remote_port,flow.remote_ip,b,c); }
         if op == 47 { return socket_message(buf,p,b,c,nonblock); }
         if op == 44 && ((flags & ~0x4040) != 0 || (kind == 1 && e != 0)) { return -95; }
         if op == 45 && (flags & ~0x42) != 0 { return -95; }
@@ -176,24 +279,27 @@ fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u6
         let use_flags = op == 44 || op == 45;
         return wire_io(buf,p,op,b,c,nonblock || (use_flags && (flags & 64) != 0),op == 45 && (flags & 2) != 0);
     }
-    if op == 51 { return socket_name(buf,local,0x7f000001,b,c); }
-    if op == 50 {
-        if kind != 1 || local == 0 || peer != 0 { return -22; }
-        p[at+3] = 1;
-        return 0;
-    }
     if op == 49 || op == 42 {
         let port = socket_port(buf,b,c,op == 49);
         if port < 0 { return port; }
         if op == 49 {
             if local != 0 { return -22; }
-            if port == 0 && kind == 2 && buf[copy_source(buf,(b as i64)+4)] == 0 { return 0; }
-            if port == 0 { return auto_port(p,at); }
+            let first = buf[copy_source(buf,(b as i64)+4)];
+            if first != 127 && kind == 2 {
+                if port == 0 && first == 0 { return 0; }
+                return -99;
+            }
             if locate(p,port,kind) >= 0 { return -98; }
+            if first != 127 {
+                // High byte of the network-order port is first in memory.
+                if port != 0 && (port & 255) < 4 { return -13; }
+                p[at+19] = if first == 0 { 2 } else { 1 };
+            }
+            if port == 0 { return auto_port(p,at); }
             short_store(p,at+4,port);
             return 0;
         }
-        if peer != 0 { return -106; }
+        if peer != 0 || p[at+11] != 0 { return -106; }
         if port > 65535 {
             if local != 0 || elf16(p,at+12) != 0 { return -95; }
             return start_route(p,at,kind,port,nonblock);
@@ -205,46 +311,46 @@ fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u6
             short_store(p,at+12,port);
             return 0;
         }
-        if p[target+3] == 0 || p[target+10] != 0 { return -111; }
+        if p[target+19] == 1 { return -111; }
+        // A vacant listener has room without a second queue lookup.
+        if p[target+3] == 0 || p[target+10] != 0 || p[target+21] != 0 {
+            if backlog_full(p,target) { return -111; }
+        }
         let child = net_alloc(p,1);
         if child < 0 { return child; }
         p[at+2] = socket_id(child);
         p[child+2] = socket_id(at);
-        p[target+10] = socket_id(child);
+        short_store(p,at+12,port);
+        short_store(p,child+4,port);
+        short_store(p,child+12,elf16(p,at+4));
+        queue_child(p,target,child);
         return 0;
     }
-    if op == 43 {
-        if p[at+3] == 0 || b != 0 { return -22; }
-        if p[at+10] == 0 { return -11; }
-        let fd = net_fd();
-        if fd < 0 { return fd; }
-        handles[fd].pos = endpoint(p[at+10]);
-        p[at+10] = 0;
-        return fd;
-    }
     if op != 0 && op != 1 && op != 44 && op != 45 { return -95; }
-    if (op == 44 || op == 45) && (flags & ~256) != 0 { return -22; }
+    if (op == 44 && (flags & ~0x4040) != 0) || (op == 45 && (flags & ~0x142) != 0) { return -22; }
     if c == 0 { return 0; }
     if op == 1 || op == 44 {
-        if c > PAYLOAD { return -90; }
+        if p[at+18] != 0 { return -32; }
         var to = endpoint(peer);
         if kind == 2 {
+            if c > PAYLOAD { return -90; }
             let port = if op == 44 && e != 0 { socket_port(buf,e,f,false) } else { elf16(p,at+12) };
             if port < 0 { return port; }
             to = locate(p,port,2);
             if to < 0 { return -111; }
             if auto_port(p,at) != 0 { return -98; }
         } else if peer == 0 { return if p[at+11] == 1 { -32 } else { -107 }; }
+        if p[to+17] != 0 { return -32; }
         if elf16(p,to+8) != 0 { return -11; }
-        if !user_span(buf,b,c,false) { return -14; }
-        for j in c as i64 { p[to+32+j] = buf[copy_source(buf,(b as i64)+j)]; }
-        short_store(p,to+6,elf16(p,at+4));
-        short_store(p,to+8,c as i64);
-        return c as i64;
+        // Datagram sends are atomic. TCP can report a short write and
+        // let the sender resume at the first unsent byte after a read.
+        let size = if c > PAYLOAD { PAYLOAD as u64 } else { c };
+        return local_payload(buf,p,at,to,b,size);
     }
     let count = elf16(p,at+8);
     if count == 0 {
-        if kind == 1 && peer == 0 { return if p[at+11] != 0 { 0 } else { -107 }; }
+        if p[at+11] != 0 || p[at+17] != 0 { return 0; }
+        if kind == 1 && peer == 0 { return -107; }
         return -11;
     }
     let n = if c < count as u64 { c as i64 } else { count };
@@ -254,6 +360,7 @@ fn local_socket(buf: u8[:], p: u8[:], op: u64, a: u64, b: u64, c: u64, flags: u6
         if err != 0 { return err; }
     }
     if copy_out(buf,b,p[at+32..at+32+n]) != 0 { return -14; }
+    if op == 45 && (flags & 2) != 0 { return n; }
     let left = if kind == 1 { count-n } else { 0 };
     for j in count { p[at+32+j] = if j < left { p[at+32+n+j] } else { 0 }; }
     short_store(p,at+8,left);
@@ -291,6 +398,7 @@ fn socket_option(buf: u8[:], p: u8[:], at: i64, op: u64, level: u64, option: u64
     var clear = false;
     if nodelay { value = p[at+15]; }
     else if level == 1 && option == 3 { value = p[at]; }
+    else if level == 1 && option == 30 { value = if p[at+3] != 0 { 1 } else { 0 }; }
     else if level == 1 && option == 4 {
         if select_wire(at) {
             let events = wire_events(p);

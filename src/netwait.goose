@@ -20,9 +20,13 @@ fn fd_events(p: u8[:], fd: i64) -> i64 {
     if select_wire(at) { return wire_events(p); }
     if p[at+3] != 0 { return if p[at+10] != 0 { 1 } else { 0 }; }
     var ready = if elf16(p,at+8) != 0 { 1 } else { 0 };
-    if p[at+11] != 0 { return ready | 17; }
     let peer = p[at+2] as i64;
-    if p[at] == 2 || (peer != 0 && elf16(p,endpoint(peer)+8) == 0) { ready |= 4; }
+    if p[at+11] != 0 || p[at+17] != 0 {
+        ready |= 8193;
+        if peer == 0 || p[at+18] != 0 { ready |= 16; }
+    }
+    if p[at] == 2 || (peer != 0 && p[at+18] == 0 && p[endpoint(peer)+17] == 0 &&
+       elf16(p,endpoint(peer)+8) == 0) { ready |= 4; }
     return ready;
 }
 

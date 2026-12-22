@@ -116,7 +116,7 @@ fn vm_begin(buf: u8[:], states: u8[:], end: i64) -> bool {
     return true;
 }
 
-fn vm_range(buf: u8[:], states: u8[:], va: u64, size: u64, prot: u64, remove: bool) -> i64 {
+fn vm_range(buf: u8[:], states: u8[:], va: u64, size: u64, prot: u64, remove: bool, grow_stack: bool) -> i64 {
     if va%PAGE != 0 || size == 0 { return -22; }
     if va < VM_BASE as u64 || va >= (VM_BASE+vm_bytes()) as u64 || size > ((VM_BASE+vm_bytes()) as u64)-va ||
        pts[VM_DIR] != 0 { return -1; }
@@ -131,7 +131,8 @@ fn vm_range(buf: u8[:], states: u8[:], va: u64, size: u64, prot: u64, remove: bo
         // PIE mappings can relinquish W/X but cannot gain either through
         // mprotect. Validate the full range before replacing any leaf.
         let old = elf64(buf,VM_LIST+8*(first+i));
-        if pie && !remove && (prot & 6 & ~old) != 0 { return -13; }
+        if grow_stack && ((old & 7) != 0 || prot != 3 || remove) { return -13; }
+        if pie && !remove && !grow_stack && (prot & 6 & ~old) != 0 { return -13; }
     }
     for i in pages {
         let slot = first+i;

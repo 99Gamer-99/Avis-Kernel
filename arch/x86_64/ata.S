@@ -11,7 +11,14 @@
      * R11D holds the remaining reloads above the previous latched count.
      * Start above the divisor so the first sample cannot count as a wrap.
      * The independent poll cap also bounds a missing or frozen timer. */
+#ifdef AVIS_SYSTEM_HD
+    /* A synchronous IDE flush or DRQ can span host scheduling
+     * quanta on a contended TCG vCPU. Allow 24 PIT reloads per wait.
+     * The tighter independent poll limit still applies across the batch. */
+    mov $((24 << 16) | 0xffff),%r11d
+#else
     mov $((4 << 16) | 0xffff),%r11d
+#endif
     .if \fresh
     poll_budget
     .endif

@@ -1,10 +1,14 @@
-/* Single CPU. No user addresses are used as a kernel stack or copy source. */
+/* BSP syscall owner. No user addresses are used as a kernel stack or copy source. */
 .bss
 .balign 8
 app_host: .quad 0
+.globl app_root
 app_root: .quad 0
+app_parallel: .long 0
 app_rsp:  .quad 0
+.globl app_base_ticks,disk_ticks_left
 app_base_ticks: .quad 0
+disk_ticks_left: .quad 0
 app_cr0: .quad 0
 app_cr4: .quad 0
 host_fs: .quad 0
@@ -42,7 +46,7 @@ module_window:
         movq $0,pd+8*\d(%rip)
     .endr
     mov %rdi, %rdx
-    mov $module_pt, %edi
+    lea module_pt(%rip), %rdi
     mov $4608,%ecx
     xor %eax, %eax
     rep stosq
@@ -58,12 +62,14 @@ module_window:
     cmp %rsi, %rdx
     jb 1b
     movq $module_pt+1, pd+144*8(%rip)
+    lea module_pt+1(%rip),%rax
     .irp d,1,2,3,4,5,6,7,8
         cmp $512*\d,%ecx
         jbe 2f
-        movq $module_pt+1+4096*\d,pd+8*(144+\d)(%rip)
+        add $4096,%rax
+        mov %rax,pd+8*(144+\d)(%rip)
     .endr
-2:  mov $pml4, %eax
+2:  lea pml4(%rip), %rax
     mov %rax, %cr3
     ret
 .size module_window,.-module_window
@@ -76,10 +82,10 @@ fs_window:
     movq $0,pd+153*8(%rip)
     movq $0,pd+154*8(%rip)
     test %rdi,%rdi
-    mov $fs_pt,%edi
+    lea fs_pt(%rip), %rdi
     mov $1024,%ecx
     jz .Lfs_clear
-    mov $module_pt,%esi
+    lea module_pt(%rip), %rsi
     rep movsq
     movq $fs_pt+1,pd+153*8(%rip)
     movq $fs_pt+4097,pd+154*8(%rip)
@@ -88,7 +94,7 @@ fs_window:
     xor %eax,%eax
     rep stosq
 .Lfs_flush:
-    mov $pml4,%eax
+    lea pml4(%rip), %rax
     mov %rax,%cr3
     ret
 .size fs_window,.-fs_window
@@ -106,7 +112,7 @@ vm_alias:
     bts $63,%rsi
     cmpq $0,pd+155*8(%rip)
     jne .Lwrite_vm
-    mov $vm_pt+3,%eax
+    lea vm_pt+3(%rip), %rax
     xor %ecx,%ecx
 1:  mov %rax,pd+155*8(,%rcx,8)
     add $4096,%rax
@@ -122,7 +128,7 @@ vm_alias:
     loop 2b
 .Lwrite_vm:
     mov %rsi,vm_pt(,%rdi,8)
-    mov $pml4,%eax
+    lea pml4(%rip), %rax
     mov %rax,%cr3
     ret
 .Lalias_error:
@@ -196,7 +202,7 @@ proc_copy:
 .globl proc_save
 .type proc_save,@function
 proc_save:
-    mov $app_fp,%esi
+    lea app_fp(%rip), %rsi
     mov $64,%ecx
     rep movsq
     ret
@@ -206,7 +212,7 @@ proc_save:
 proc_select:
     mov %rsi,app_root(%rip)
     mov %rdi,%rsi
-    mov $app_fp,%edi
+    lea app_fp(%rip), %rdi
     mov $64,%ecx
     rep movsq
     ret
@@ -219,7 +225,7 @@ proc_select:
 proc_exec:
     mov %rdi,app_root(%rip)
     mov $clean_fp,%esi
-    mov $app_fp,%edi
+    lea app_fp(%rip), %rdi
     mov $64,%ecx
     rep movsq
     ret
@@ -263,7 +269,7 @@ app_window:
     .endr
     mov %rdi,%r10
     mov %rcx,%r11
-    mov $scratch_pt, %edi
+    lea scratch_pt(%rip), %rdi
     mov $4608, %ecx
     xor %eax, %eax
     rep stosq
@@ -291,10 +297,12 @@ app_window:
     inc %ecx
     cmp %rsi, %rcx
     jb 1b
+    lea scratch_pt+3(%rip),%rax
     .irp d,0,1,2,3,4,5,6,7,8
-        movq $scratch_pt+3+4096*\d,pd+8*(1+\d)(%rip)
+        mov %rax,pd+8*(1+\d)(%rip)
+        add $4096,%rax
     .endr
-2:  mov $pml4, %eax
+2:  lea pml4(%rip), %rax
     mov %rax, %cr3
     ret
 .size app_window,.-app_window
@@ -351,6 +359,7 @@ app_run:
     wrmsr
     mov irq_ticks(%rip), %rax
     mov %rax, app_base_ticks(%rip)
+    movq $400,disk_ticks_left(%rip)
     movb $1, app_running(%rip)
     mov $1, %edi
     call timer_gate
@@ -370,6 +379,26 @@ app_run:
  * restore saved GPRs (including result RAX) and CPU state. No C return. */
 .globl app_resume
 app_resume:
+    cmpq $257,120(%rsp)
+    jne .Lprepare
+    movq $256,120(%rsp)
+    jmp .Lhost_entry
+.Lprepare:
+    cmpl $0,ap_online(%rip)
+    je .Lserial
+    mov $proc_store,%edi
+    mov $(19*36864+289*512),%esi
+    mov $0x200000,%edx
+    mov $0x15800000,%ecx
+    call avis_parallel
+    cmp $2,%eax
+    jne .Llaunched
+    movq $14,120(%rsp)
+    movq $0,128(%rsp)
+    jmp .Lhost_entry
+.Llaunched:
+    mov %eax,app_parallel(%rip)
+.Lserial:
     fxrstor64 app_fp(%rip)
     mov app_root(%rip), %rax
     mov %rax, %cr3
@@ -407,9 +436,24 @@ app_syscall:
 .type app_trap,@function
 app_trap:
     fxsave64 app_fp(%rip)
+.Lhost_entry:
     fxrstor64 clean_fp(%rip)
-    mov $pml4, %eax
+    lea pml4(%rip), %rax
     mov %rax, %cr3
+    cmpl $0,app_parallel(%rip)
+    je .Lsolo
+    call ap_join
+    movl $0,app_parallel(%rip)
+    mov $proc_store,%edi
+    mov $(19*36864+289*512),%esi
+    mov $0x200000,%edx
+    mov $0x15800000,%ecx
+    call avis_collect
+    test %eax,%eax
+    jz .Lsolo
+    mov %rax,120(%rsp)
+    movq $0,128(%rsp)
+.Lsolo:
     mov %rsp, %rdi
     mov $22, %esi
     mov $0x200000, %edx
@@ -470,7 +514,7 @@ app_trap:
     mov host_fs(%rip), %rdi
     call app_set_fs
     fxrstor64 host_fp(%rip)
-    mov $host_fp, %edi
+    lea host_fp(%rip), %rdi
     mov $128, %ecx               /* host_fp and app_fp are adjacent */
     xor %eax, %eax
     rep stosq
@@ -559,6 +603,13 @@ pit_count:
 /* Called with goose_active set and no ready peer. Preserve the caller's
  * IF. A tick arriving between testing the deadline and HLT must wake us.
  * Only subtract intervals actually spent halted from the CPU counter. */
+.globl disk_new_job
+.type disk_new_job,@function
+disk_new_job:
+    movq $400,disk_ticks_left(%rip)
+    ret
+.size disk_new_job,.-disk_new_job
+
 .globl pit_idle_until
 .type pit_idle_until,@function
 pit_idle_until:

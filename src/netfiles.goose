@@ -86,6 +86,40 @@ fn device_io(buf: u8[:], op: u64, fd: i64, ptr: u64, len: u64) -> i64 {
     return count;
 }
 
+fn descriptor_ioctl(buf: u8[:], p: u8[:], fd: u64, op: u64, ptr: u64) -> i64 {
+    if fd >= FD_CAP { return -9; }
+    let i = fd as i64;
+    if fd < 3 {
+        if (stdio_open & (1<<i)) == 0 { return -9; }
+        if console_boot { return terminal_info(buf,fd,op,ptr); }
+        // An open raw serial descriptor has no line discipline.
+        return -25;
+    }
+    if !is_socket(fd) {
+        if handles[i].node == 0 && !virtual_fd(fd) { return -9; }
+        return -25;
+    }
+    if (task_allow & 16) == 0 { return -1; }
+    let at = handles[i].pos;
+    if p[at] == 3 { return -25; }
+    if op == 0x5421 {
+        var arg: u8[4] = [0;4];
+        if !net_copy(buf,ptr,arg) { return -14; }
+        p[at+14] = if elf32(arg,0) != 0 { 1 } else { 0 };
+        return 0;
+    }
+    if op != 0x541b { return -25; }
+    if p[at+3] != 0 { return -22; }
+    if !user_span(buf,ptr,4,true) { return -14; }
+    var unread = elf16(p,at+8);
+    if select_wire(at) {
+        let ready = wire_events(p);
+        if (ready & 8) != 0 { return flows[selected].failure; }
+        unread = flows[selected].unread;
+    }
+    return if proc_word(buf,ptr,unread) { 0 } else { -14 };
+}
+
 extern fn rtc_register(reg: i64) -> i64;
 fn rtc_bcd(index: i64) -> i64 {
     let raw = rtc_register(index);

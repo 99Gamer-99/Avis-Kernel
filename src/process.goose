@@ -17,7 +17,7 @@ var family: bool;
 var root_retired: bool;
 
 // Active counters belong to the current PID, never its stale record.
-// A zombie occupies a PID but owns no frames. Single CPU, no switches
+// A zombie occupies a PID but owns no frames. Only the BSP may switch tasks, never
 // during admission or allocation.
 fn available_pages(p: const u8[:]) -> i64 {
     var remaining = pool_pages;
@@ -47,6 +47,114 @@ var proc_bad: bool;
 extern fn proc_copy(dest: u8&, src: const u8&);
 extern fn proc_save(dest: u8&);
 extern fn proc_select(src: const u8&, root: i64);
+
+// Linux x86-64 dispositions belong to the group. Each bank is at most 4 KiB.
+// The high byte of sa_flags is stored alongside the low SA_SIGINFO bit.
+// Executable addresses have already been checked against USER_TOP (1 GiB).
+var handlers_by_tid: u32[TASKS*64];
+var action_low: u8[TASKS*64];
+var actions: u8[TASKS*64];
+var sigmask_a: u64[512];
+var sigmask_b: u64[512];
+var restorer_a: u64[512];
+var restorer_b: u64[512];
+
+fn action_handler(at: i64) -> u64 {
+    return handlers_by_tid[at];
+}
+
+fn read_action(at: i64, rec: u8[:]) {
+    put64(rec,0,action_handler(at));
+    put64(rec,8,((actions[at] as u64)<<24) | action_low[at]);
+    put64(rec,16,if at < 512 { restorer_a[at] } else { restorer_b[at-512] });
+    put64(rec,24,if at < 512 { sigmask_a[at] } else { sigmask_b[at-512] });
+}
+
+fn store_action(at: i64, rec: const u8[:]) {
+    actions[at] = rec[11];
+    action_low[at] = rec[8];
+    handlers_by_tid[at] = elf32(rec,0) as u32;
+    if at < 512 {
+        restorer_a[at] = elf64(rec,16);
+        sigmask_a[at] = elf64(rec,24);
+    } else {
+        restorer_b[at-512] = elf64(rec,16);
+        sigmask_b[at-512] = elf64(rec,24);
+    }
+}
+
+fn reset_actions(id: i64, parent: i64) {
+    var rec: u8[32] = [0;32];
+    for i in 64 {
+        if parent >= 0 { read_action(parent*64+i,rec); }
+        store_action(id*64+i,rec);
+    }
+    reset_local(id);
+    pending_signals[id] = 0;
+}
+
+var pending_signals: u64[TASKS];
+
+fn signal_bit(sig: i64) -> u64 { return (1 as u64) << (sig-1); }
+
+fn signal_action(buf: u8[:], sig: u64, input: u64, old: u64, size: u64) -> i64 {
+    if size != 8 || sig == 0 || sig > 64 { return -22; }
+    let at = who*64+(sig as i64)-1;
+    var data: u8[32] = [0;32];
+    if input != 0 {
+        if sig == 9 || sig == 19 { return -22; }
+        if !net_copy(buf,input,data) { return -14; }
+        let handler = elf64(data,0);
+        let flags = elf64(data,8);
+        if (flags & ~0xd4000004) != 0 { return -95; }
+        if handler > 1 {
+            if (flags & 0x4000000) == 0 { return -95; }
+            if !code_at(buf,handler) || !code_at(buf,elf64(data,16)) { return -14; }
+        }
+        put64(data,24,elf64(data,24) & ~0x40100);
+    }
+    if old != 0 {
+        var previous: u8[32] = [0;32];
+        read_action(at,previous);
+        if copy_out(buf,old,previous) != 0 { return -14; }
+    }
+    if input != 0 {
+        store_action(at,data);
+        if elf64(data,0) == 1 {
+            pending_signals[who] &= ~signal_bit(sig as i64);
+            for id in TASKS { if member(id) { pending_signals[id] &= ~signal_bit(sig as i64); } }
+        }
+    }
+    return 0;
+}
+
+// A process owns its VM, open files, signal dispositions and quota. Reserve
+// a TID slot per helper, never a waitable PID or a private VM. The first
+// helper also holds the inactive leader registers (not its file table).
+let THREAD_SLOT = 4;
+var worker: u8;
+var worker_live: u8;
+var leader_gone: u8;
+
+fn current_tid() -> i64 {
+    if worker_live != 0 { return (worker_live as i64)+1; }
+    return who+1;
+}
+
+fn signal_send(op: u64, target: u64, thread_id: u64, sig: u64) -> i64 {
+    if sig > 64 { return -22; }
+    if op != 62 && (thread_id == 0 || thread_id > 0x7fffffff) { return -22; }
+    if op == 234 && (target == 0 || target > 0x7fffffff) { return -22; }
+    if target != (who+1) as u64 || thread_id != current_tid() as u64 { return -3; }
+    if sig == 0 { return 0; }
+    let n = sig as i64;
+    let handler = action_handler(who*64+n-1);
+    if handler == 1 || (handler == 0 && (n == 17 || n == 18 || n == 23 || n == 28)) { return 0; }
+    // Job control has no resumable STOP state yet.
+    if handler == 0 && n >= 19 && n <= 22 { return -95; }
+    pending_signals[(thread_id as i64)-1] |= signal_bit(n);
+    return 0;
+}
 
 fn signals(buf: u8[:], how: u64, set: u64, prev: u64, size: u64) -> i64 {
     if size != 8 || (set != 0 && how > 2) { return -22; }
@@ -232,7 +340,13 @@ fn foreign_nodes(p: const u8[:]) -> i64 {
     return mask;
 }
 
+// Group state follows the active VM. The spare 24 bytes follow the eight
+// table/record pairs and end well before the descriptor keys at KEY_AT.
+let PAIR_AT = VM_AT+16*VM_GROUPS;
 fn save_task(s: u8[:], frame: const u64[:]) {
+    s[PAIR_AT] = worker;
+    s[PAIR_AT+1] = worker_live;
+    s[PAIR_AT+2] = leader_gone;
     s[5] = task_allow as u8;
     s[6] = stdio_open as u8;
     s[7] = if win_image { 1 } else { 0 };
@@ -254,7 +368,7 @@ fn save_task(s: u8[:], frame: const u64[:]) {
     put64(s,104,vm_used as u64);
     put64(s,112,page_cap as u64);
     put64(s,120,tick_cap);
-    s[97] = spent as u8;
+    s[97] = if spent > 255 { 255 } else { spent as u8 };
     short_store(s,98,task_uid);
     short_store(s,100,task_gid);
     s[102] = ((USER_TOP-PAGE-STACK_END)/PAGE) as u8;
@@ -274,6 +388,9 @@ fn save_task(s: u8[:], frame: const u64[:]) {
 }
 
 fn restore_task(s: const u8[:], frame: u64[:]) {
+    worker = s[PAIR_AT];
+    worker_live = s[PAIR_AT+1];
+    leader_gone = s[PAIR_AT+2];
     task_allow = s[5];
     stdio_open = s[6];
     win_image = s[7] != 0;
@@ -312,6 +429,264 @@ fn proc_word(buf: u8[:], addr: u64, value: i64) -> bool {
     return copy_out(buf,addr,bytes) == 0;
 }
 
+// No kernel stacks or PTE copies. The inactive context holds FS, clear-tid,
+// robust list, signal mask, normalized trap frame and FXSAVE image.
+fn store_thread(s: u8[:], frame: const u64[:]) {
+    put64(s,8,app_get_fs());
+    put64(s,16,clear_tid);
+    put64(s,24,robust_head);
+    put64(s,32,blocked_bits);
+    for k in 22 { put64(s,REGS+k*8,frame[k]); }
+    proc_save(s[FP_AT]);
+}
+
+var group_of: u8[TASKS];
+var thread_top: u64[TASKS];
+var waiting_word: u64[TASKS];
+var waiting_mask: u64[TASKS];
+var ap_cursor: u8[TASKS];
+// waiting_pid stores a normalized positive PID or -1 for wait-any.
+// wake_tick belongs to a TID, ready_at to the whole process.
+var waiting_pid: i64[TASKS];
+var ready_at: u64[TASKS];
+
+fn member(id: i64) -> bool { return group_of[id] == who+1; }
+
+fn runnable(id: i64) -> bool {
+    if waiting_word[id] != 0 || wake_tick[id] != 0 || waiting_pid[id] != 0 { return false; }
+    if id == who { return leader_gone == 0; }
+    return member(id);
+}
+
+fn next_lane(from: i64) -> i64 {
+    for j in TASKS-1 {
+        let id = (from+j+1)%TASKS;
+        if runnable(id) { return id; }
+    }
+    return -1;
+}
+
+fn thread_at(id: i64) -> i64 {
+    if id == who { return (worker as i64)*STRIDE; }
+    return id*STRIDE+FILE_AT;
+}
+
+fn in_range(ptr: u64, lo: u64, hi: u64) -> bool { return ptr >= lo && ptr < hi; }
+
+fn thread_range_busy(p: const u8[:], frame: const u64[:], lo: u64, length: u64) -> bool {
+    if lo < USER_BASE || lo >= USER_TOP || length == 0 || length > USER_TOP-lo { return false; }
+    let hi = lo+((length+PAGE-1)/PAGE)*PAGE;
+    for id in TASKS {
+        if id != who && !member(id) { continue; }
+        if id == who && leader_gone != 0 { continue; }
+        let at = thread_at(id);
+        let live = id == current_tid()-1;
+        let sp = if live { frame[20] } else { elf64(p,at+REGS+160) };
+        let pc = if live { frame[17] } else { elf64(p,at+REGS+136) };
+        let fs = if live { app_get_fs() } else { elf64(p,at+8) };
+        let tid = if live { clear_tid } else { elf64(p,at+16) };
+        let robust = if live { robust_head } else { elf64(p,at+24) };
+        if (sp > lo && sp <= hi) || in_range(pc,lo,hi) || in_range(fs,lo,hi) ||
+           (tid < hi && tid+4 > lo) || (robust < hi && robust+24 > lo) ||
+           (thread_top[id] > lo && thread_top[id] <= hi) ||
+           in_range(waiting_word[id],lo,hi) || in_range(seq_ptr[id],lo,hi) ||
+           (signal_sp[id] < hi && signal_sp[id]+440 > lo) { return true; }
+    }
+    return false;
+}
+
+fn switch_thread(p: u8[:], frame: u64[:], dest: i64, retiring: bool) {
+    let save = thread_at(current_tid()-1);
+    if !retiring { store_thread(p[save..save+FILE_AT],frame); }
+    let load = thread_at(dest);
+    worker_live = if dest == who { 0 } else { dest as u8 };
+    let s = p[load..load+FILE_AT];
+    app_set_fs(elf64(s,8));
+    clear_tid = elf64(s,16);
+    robust_head = elf64(s,24);
+    blocked_bits = elf64(s,32);
+    for k in 22 { frame[k] = elf64(s,REGS+k*8); }
+    proc_select(s[FP_AT],physical(0));
+}
+
+fn free_lane(p: u8[:], slot: i64) {
+    for j in 2*FILE_AT { p[slot*STRIDE+j] = 0; }
+    for j in 704 { p[slot*STRIDE+PAIR_AT+32+j] = 0; }
+    reset_local(slot);
+    group_of[slot] = 0;
+    thread_top[slot] = 0;
+    pending_signals[slot] = 0;
+    waiting_pid[slot] = 0;
+    wake_tick[slot] = 0;
+    waiting_word[slot] = 0;
+    waiting_mask[slot] = 0;
+}
+
+fn release_thread(p: u8[:]) {
+    if worker != 0 {
+        for id in TASKS { if member(id) { free_lane(p,id); } }
+    }
+    waiting_pid[who] = 0;
+    ready_at[who] = 0;
+    wake_tick[who] = 0;
+    waiting_word[who] = 0;
+    waiting_mask[who] = 0;
+    ap_cursor[who] = 0;
+    worker_live = 0;
+    leader_gone = 0;
+    worker = 0;
+}
+
+fn wake_lanes(addr: u64, mask: u64, count: i64) -> i64 {
+    var woken = 0;
+    let now = pit_count();
+    for id in TASKS {
+        if woken >= count { break; }
+        if (id == who || member(id)) && waiting_word[id] == addr &&
+           (waiting_mask[id] & mask) != 0 {
+            waiting_word[id] = 0;
+            waiting_mask[id] = 0;
+            if wake_tick[id] > now {
+                let refund = wake_tick[id]-now;
+                if refund <= sleep_charge { sleep_charge -= refund; }
+            }
+            wake_tick[id] = 0;
+            woken += 1;
+        }
+    }
+    return woken;
+}
+
+// Clear TID and notify a matching join before retiring the context. Never
+// leave the last runnable thread parked behind an abandoned wait address.
+fn leave_thread(buf: u8[:], p: u8[:], frame: u64[:]) -> bool {
+    if worker == 0 { return false; }
+    let old = current_tid()-1;
+    if clear_tid != 0 {
+        if !proc_word(buf,clear_tid,0) { proc_bad = true; }
+        else if wake_lanes(clear_tid,0xffffffff,1) > 1 { proc_bad = true; }
+    }
+    var dest = next_lane(old);
+    // A sleeping successor must keep its deadline, even if the last
+    // runnable helper is exiting. rotate will select the next ready PID.
+    if dest < 0 {
+        for id in TASKS {
+            if id != old && (id == who || member(id)) &&
+               (wake_tick[id] != 0 || waiting_pid[id] != 0) { dest = id; break; }
+        }
+    }
+    let interrupted = dest < 0;
+    if interrupted {
+        for id in TASKS {
+            if (id == who || member(id)) && waiting_word[id] != 0 {
+                dest = id;
+                waiting_word[id] = 0;
+                waiting_mask[id] = 0;
+                break;
+            }
+        }
+    }
+    if dest < 0 { return false; }
+    switch_thread(p,frame,dest,true);
+    if interrupted { frame[14] = (-4) as u64; }
+    if old == who {
+        leader_gone = 1;
+        reset_local(old);
+        pending_signals[old] = 0;
+    } else {
+        if old == worker {
+            worker = 0;
+            for id in TASKS {
+                if member(id) && id != old {
+                    worker = id as u8;
+                    // Keep the slot marker and parent fields intact.
+                    for k in FILE_AT-8 { p[id*STRIDE+8+k] = p[old*STRIDE+8+k]; }
+                    break;
+                }
+            }
+        }
+        free_lane(p,old);
+    }
+    return true;
+}
+
+// The AP is quiescent throughout compare-and-park. A futex key includes
+// the address space, so identical virtual addresses in siblings never mix.
+fn thread_futex(buf: const u8[:], addr: u64, flags: u64, value: u64, timeout: u64, bits: u64) -> i64 {
+    let op = flags & ~384;
+    if op != 0 && op != 1 && op != 9 && op != 10 { return -38; }
+    if (flags & 256) != 0 && op != 9 { return -38; }
+    let mask = if op >= 9 { bits & 0xffffffff } else { 0xffffffff as u64 };
+    if addr%4 != 0 || mask == 0 { return -22; }
+    if !user_span(buf,addr,4,false) { return -14; }
+    if op == 1 || op == 10 {
+        if (value & 0x80000000) != 0 { return -22; }
+        return wake_lanes(addr,mask,(value & 0xffffffff) as i64);
+    }
+    if timeout != 0 && !user_span(buf,timeout,16,false) { return -14; }
+    if (elf32(buf,copy_source(buf,addr as i64)) as u64) != (value & 0xffffffff) { return -11; }
+    let me = current_tid()-1;
+    if timeout != 0 {
+        let clock = if (flags & 256) != 0 { 0 as u64 } else { 1 as u64 };
+        let rc = sleep_request(buf,clock,if op == 9 { 1 as u64 } else { 0 as u64 },timeout);
+        if rc != 0 { return rc; }
+        if wake_tick[me] == 0 { return -110; }
+    } else if next_lane(me) < 0 && first_alarm() == ~0 {
+        return -35;
+    }
+    waiting_word[me] = addr;
+    waiting_mask[me] = mask;
+    return 0;
+}
+
+fn start_thread(buf: u8[:], p: u8[:], frame: const u64[:]) -> i64 {
+    let flags = frame[9];
+    let top = frame[10];
+    let parent_tid = frame[11];
+    let child_tid = frame[5];
+    let tls = frame[7];
+    // VM | FS | FILES | SIGHAND | THREAD. Accept SYSVSEM (no SysV
+    // semaphore objects), SETTLS, PARENT_SETTID, CHILD_SETTID/CLEARTID.
+    if (flags & 0x10f00) != 0x10f00 || (flags & ~0x13d0f00) != 0 || top%16 != 0 { return -22; }
+    if top < PAGE || !user_span(buf,top-PAGE,PAGE,true) { return -14; }
+    for id in TASKS {
+        if member(id) && thread_top[id] > top-PAGE && thread_top[id]-PAGE < top { return -11; }
+    }
+    if (top > STACK_BASE as u64 && top-PAGE < STACK_END) ||
+       (frame[20] >= top-PAGE && frame[20] <= top) { return -22; }
+    let with_tls = (flags & 0x80000) != 0;
+    let pt = (flags & 0x100000) != 0;
+    let ct = (flags & 0x1200000) != 0;
+    if (with_tls && !user_span(buf,tls,1,true)) ||
+       (pt && !user_span(buf,parent_tid,4,true)) ||
+       (ct && !user_span(buf,child_tid,4,true)) { return -14; }
+    if (with_tls && tls >= top-PAGE && tls < top) ||
+       (pt && (parent_tid%4 != 0 || (parent_tid >= top-PAGE && parent_tid < top))) ||
+       (ct && (child_tid%4 != 0 || (child_tid >= top-PAGE && child_tid < top))) { return -22; }
+    var slot = 1;
+    while slot < pool_tasks && p[slot*STRIDE] != 0 { slot += 1; }
+    if slot >= pool_tasks { return -11; }
+    // Preflight all outputs before the first write. No other thread can
+    // change these mappings before publication at the end of the syscall.
+    if pt && !proc_word(buf,parent_tid,slot+1) { return -14; }
+    if (flags & 0x1000000) != 0 && !proc_word(buf,child_tid,slot+1) { return -14; }
+    let begin = slot*STRIDE+FILE_AT;
+    let s = p[begin..begin+FILE_AT];
+    store_thread(s,frame);
+    if with_tls { put64(s,8,tls); }
+    put64(s,16,if (flags & 0x200000) != 0 { child_tid } else { 0 });
+    put64(s,24,0);
+    put64(s,REGS+8*14,0);
+    put64(s,REGS+8*20,top);
+    reset_local(slot);
+    pending_signals[slot] = 0;
+    p[slot*STRIDE] = THREAD_SLOT;
+    if worker == 0 { worker = slot as u8; }
+    group_of[slot] = (who+1) as u8;
+    thread_top[slot] = top;
+    return slot+1;
+}
+
 fn proc_free(buf: u8[:], states: u8[:], s: u8[:], count: i64) {
     for i in count {
         let phys = elf64(s,PFN_AT+8*i) as i64;
@@ -333,6 +708,9 @@ fn fork_process(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], flags: u64, 
     // Inherit both ceilings, but never the parent's consumed CPU time.
     save_task(child,frame);
     child[97] = 0;
+    // Only the caller survives fork. The copied VM contains its TLS,
+    // but no helper contexts or pending waits belong to the new PID.
+    for i in 3 { child[PAIR_AT+i] = 0; }
     for i in nframes {
         let phys = take_page(states);
         if phys == 0 {
@@ -380,6 +758,15 @@ fn fork_process(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], flags: u64, 
     }
     put64(child,REGS+14*8,0);
     put64(child,56,tid);
+    reset_actions(id,who);
+    let caller = current_tid()-1;
+    seq_ptr[id] = seq_ptr[caller];
+    seq_sig[id] = seq_sig[caller];
+    if signal_sp[caller] != 0 {
+        signal_sp[id] = signal_sp[caller];
+        for i in 704 { child[SIGNAL_AT+i] = p[caller*STRIDE+SIGNAL_AT+i]; }
+    }
+    inherit_exe(id,who);
     net_clone(p);
     child[2] = 1;
     child[1] = (who+1) as u8;
@@ -406,7 +793,9 @@ fn wait_child(buf: u8[:], p: u8[:], pid: u64, status: u64, options: u64) -> i64 
     }
     if !found { return -10; }
     if options == 1 { return 0; }
-    p[who*STRIDE] = WAIT;
+    if worker != 0 {
+        waiting_pid[current_tid()-1] = if pid == 0xffffffff { -1 } else { pid as i64 };
+    } else { p[who*STRIDE] = WAIT; }
     return 0;
 }
 
@@ -417,33 +806,107 @@ var wake_tick: u64[TASKS];
 var sleep_charge: u64;
 
 fn sleep_request(buf: const u8[:], clock: u64, flags: u64, addr: u64) -> i64 {
-    if clock > 1 || flags != 0 { return -22; }
+    if clock > 1 || flags > 1 { return -22; }
     if !user_span(buf,addr,16,false) { return -14; }
     var ts: u8[16] = [0;16];
     for j in 16 { ts[j] = buf[copy_source(buf,(addr as i64)+j)]; }
-    let seconds = elf64(ts,0);
+    var seconds = elf64(ts,0);
     let nanos = elf64(ts,8);
     if (seconds as i64) < 0 || nanos >= 1000000000 { return -22; }
-    if seconds == 0 && nanos == 0 { return 0; }
+    let now = pit_count();
+    var fraction = (nanos+9999999)/10000000;
+    var partial: u64 = 1;
+    if flags == 1 {
+        var base = now/100;
+        var sub = now%100;
+        if clock == 0 {
+            let rtc = rtc_seconds();
+            if rtc < 0 { return -5; }
+            base = rtc as u64;
+            sub = 0;
+        }
+        if seconds < base || (seconds == base && fraction <= sub) { return 0; }
+        seconds -= base;
+        if fraction < sub { seconds -= 1; fraction += 100; }
+        fraction -= sub;
+        partial = 0;
+    }
+    if seconds == 0 && fraction == 0 { return 0; }
     // Budget the whole family, including the partial first PIT interval.
     // Neither exec nor fork grants more time. Bound before multiplication.
     let max_seconds = if console_boot { 60 as u64 } else { 1 as u64 };
     if seconds > max_seconds { return -11; }
-    let ticks = seconds*100 + (nanos+9999999)/10000000 + 1;
+    let ticks = seconds*100 + fraction + partial;
     if ticks+sleep_charge > max_seconds*100+1 { return -11; }
-    let now = pit_count();
     if ticks >= ~now { return -75; }
     sleep_charge += ticks;
-    wake_tick[who] = now+ticks;
+    if worker_live == 0 { wake_tick[who] = now+ticks; }
+    else { wake_tick[current_tid()-1] = now+ticks; }
     return 0;
 }
 
+fn first_alarm() -> u64 {
+    var first = ~0 as u64;
+    for id in TASKS {
+        if (id == who || member(id)) && wake_tick[id] != 0 && wake_tick[id] < first {
+            first = wake_tick[id];
+        }
+    }
+    return first;
+}
+
+// The BSP owns every saved context. Publish a timeout to RAX before
+// allowing either CPU to pick up the thread, never to its successor.
+fn expire_waits(p: u8[:], frame: u64[:]) {
+    let now = pit_count();
+    for id in TASKS {
+        if (id != who && !member(id)) || wake_tick[id] == 0 || wake_tick[id] > now { continue; }
+        wake_tick[id] = 0;
+        if waiting_word[id] != 0 {
+            waiting_word[id] = 0;
+            waiting_mask[id] = 0;
+            if id == current_tid()-1 { frame[14] = (-110) as u64; }
+            else { put64(p,thread_at(id)+REGS+112,(-110) as u64); }
+        }
+    }
+}
+
 fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
-    if !family {
-        if wake_tick[who] != 0 { pit_idle_until(wake_tick[who]); wake_tick[who] = 0; }
-        return 0;
+    if !family || p[who*STRIDE] == RUN { expire_waits(p,frame); }
+    if worker != 0 {
+        let me = current_tid()-1;
+        var dest = next_lane(me);
+        // Preserve AP affinity across short BSP yields. Pull a thread back
+        // for a pending syscall, a sleeping leader, or a uniprocessor boot.
+        if me == who && runnable(who) && ap_available() != 0 {
+            dest = -1;
+            // Continue the BSP's round-robin order, independent of AP
+            // dispatch. Preferring the last AP can indefinitely reselect
+            // its sched_yield while earlier startup calls are queued.
+            for j in TASKS-1 {
+                let id = (me+1+j)%TASKS;
+                if member(id) && runnable(id) && elf64(p,thread_at(id)+REGS+120) == 257 {
+                    dest = id;
+                    break;
+                }
+            }
+        }
+        if dest >= 0 { switch_thread(p,frame,dest,false); }
     }
     let here = who*STRIDE;
+    if !family || p[here] == RUN {
+        ready_at[who] = if runnable(current_tid()-1) { 0 } else { first_alarm() };
+    }
+    if !family {
+        if ready_at[who] == ~0 { return terminate_fault(13,0); }
+        if ready_at[who] != 0 {
+            pit_idle_until(ready_at[who]);
+            expire_waits(p,frame);
+            let active = current_tid()-1;
+            if !runnable(active) { switch_thread(p,frame,next_lane(active),false); }
+        }
+        return 0;
+    }
     if p[here] == RUN || p[here] == WAIT { save_task(p[here..here+STRIDE],frame); }
     // A waiting parent can have resumed between forks. Start the children
     // that have not run before granting a sibling a second slice.
@@ -461,7 +924,7 @@ fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
     var earliest = ~0 as u64;
     for j in TASKS {
         let id = (next+j)%TASKS;
-        if p[id*STRIDE] == RUN && wake_tick[id] < earliest { earliest = wake_tick[id]; }
+        if p[id*STRIDE] == RUN && ready_at[id] < earliest { earliest = ready_at[id]; }
     }
     if earliest == ~0 { return terminate_fault(13,0); }
     if earliest != 0 { pit_idle_until(earliest); }
@@ -469,11 +932,18 @@ fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
     for j in TASKS {
         let id = (next+j)%TASKS;
         let at = id*STRIDE;
-        if p[at] != RUN || wake_tick[id] > now { continue; }
-        wake_tick[id] = 0;
+        if p[at] != RUN || ready_at[id] > now { continue; }
+        ready_at[id] = 0;
         who = id;
         select_vm(buf,p[at..at+STRIDE]);
         restore_task(p[at..at+STRIDE],frame);
+        expire_waits(p,frame);
+        let active = current_tid()-1;
+        if !runnable(active) {
+            let other = next_lane(active);
+            if other < 0 { return terminate_fault(13,0); }
+            switch_thread(p,frame,other,false);
+        }
         if p[at+2] != 0 {
             p[at+2] = 0;
             if !proc_word(buf,clear_tid,id+1) { return terminate_fault(14,0); }
@@ -489,6 +959,8 @@ fn rotate(buf: u8[:], p: u8[:], frame: u64[:]) -> u32 {
 
 fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) -> u32 {
     wake_tick[who] = 0;
+    release_thread(p);
+    reset_actions(who,-1);
     net_release(p);
     for fd in FD_CAP { share_file(p,fd,-1,true); }
     let at = who*STRIDE;
@@ -518,6 +990,15 @@ fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) ->
     p[at] = DEAD;
     p[at+1] = (parent+1) as u8;
     put64(p,at+8,status as u64);
+    // A threaded waiter retains its wait4 arguments and retries once,
+    // under the same mapping checks, after a matching child is published.
+    for id in TASKS {
+        if (id == parent || group_of[id] == parent+1) &&
+           (waiting_pid[id] == -1 || waiting_pid[id] == who+1) {
+            waiting_pid[id] = 0;
+            ready_at[parent] = 0;
+        }
+    }
     if p[boss] == WAIT {
         let wanted = elf64(p,boss+REGS+9*8);
         if wanted == 0xffffffff || wanted == ~0 || wanted == (who+1) as u64 {
@@ -529,7 +1010,19 @@ fn child_end(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:], status: i64) ->
 }
 
 fn proc_finish(buf: u8[:], states: u8[:], p: u8[:]) -> bool {
-    for j in TASKS { wake_tick[j] = 0; }
+    auth_job = false;
+    release_thread(p);
+    for j in TASKS {
+        if group_of[j] != 0 { free_lane(p,j); }
+        waiting_word[j] = 0;
+        waiting_mask[j] = 0;
+        ap_cursor[j] = 0;
+        wake_tick[j] = 0;
+        ready_at[j] = 0;
+        waiting_pid[j] = 0;
+        clear_exe(j);
+        reset_actions(j,-1);
+    }
     sleep_charge = 0;
     blocked_bits = 0;
     if !family {
@@ -665,6 +1158,11 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     }
     // All fallible validation and allocation finished. Discard the old
     // image only once its replacement is fully materialized.
+    remember_exe(storage_ro,if staged { 0 } else { id });
+    let pending = pending_signals[current_tid()-1];
+    release_thread(p);
+    pending_signals[who] = pending;
+    for i in 704 { s[SIGNAL_AT+i] = 0; }
     if !vm_close(buf,states) { proc_bad = true; }
     map_owned(nframes);
     use_layout(layout[0],layout[1]);
@@ -698,6 +1196,11 @@ fn replace_image(buf: u8[:], states: u8[:], p: u8[:], frame: u64[:],
     first_leaf = next;
     clear_tid = 0;
     robust_head = 0;
+    reset_local(who);
+    var zero_action: u8[32] = [0;32];
+    for j in 64 {
+        if action_handler(who*64+j) > 1 { store_action(who*64+j,zero_action); }
+    }
     for i in FD_CAP {
         if handles[i].cloexec && is_socket(i as u64) { detach(p,handles[i].pos); }
         if handles[i].cloexec { share_file(p,i,-1,true); }

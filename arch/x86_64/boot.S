@@ -252,8 +252,8 @@ guard_end:
 
 .section .note.GNU-stack,"",@progbits
 
-/* The ordinary entry never sends IPIs. Only the separate duo image is
- * linked with the QEMU PC topology experiment. */
+/* The freestanding ABI fixture has no AP handler. The main kernel and
+ * its relocated build use the same runtime topology probe. */
 .text
 .globl duo_count
 .type duo_count,@function

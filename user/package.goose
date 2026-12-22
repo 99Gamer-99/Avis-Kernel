@@ -7,7 +7,6 @@ extern fn lzma_stream_buffer_decode(limit: u64&, flags: u32, allocator: i64,
 
 var block_size: i64;
 var codec: i64;
-let META = 8192;
 fn decode(out: u8[:], src: const u8[:]) -> i64 {
     var capacity = out.len;
     var size = src.len;
@@ -35,9 +34,17 @@ fn interpreter(head: const u8[:], line: const u8[:]) -> bool {
 var first: i64;
 var shell: bool;
 export fn workspace(tmp: u8[:], old: u8[:]) -> i64 {
-    let begin = 2*META+block_size;
+    let begin = DATA_START+block_size;
     if old.len == 0 {
-        if !entry(tmp) { say("AppRun missing or unsupported\n"); return 65; }
+        if !build_index(tmp) {
+            if quota { say("SquashFS index quota\n"); return 7; }
+            say("Invalid SquashFS tree\n");
+            return 65;
+        }
+        if !validate_links(tmp) || !open_member(tmp,"AppRun",true) || file_bytes == 0 {
+            say("AppRun missing or unsupported\n");
+            return 65;
+        }
         first = next_block(tmp,0);
         if first <= 0 { say("AppRun data error\n"); return 66; }
         let head = tmp[begin..begin+first];
@@ -77,6 +84,8 @@ export fn workspace(tmp: u8[:], old: u8[:]) -> i64 {
         tmp[size] = 0;
         say("AppRun script sum "); number(sum); say(" Bash\n");
         let err = pk_shell(tmp[0],vector);
+        // The script, invocation and environment share the exec budget.
+        if err == -7 { say("AppRun argument quota\n"); return 7; }
         say("Bash exec errno "); number(-err); say("\n");
         return 126;
     }
@@ -90,5 +99,14 @@ export fn package(args: i64) -> i64 {
     if le(head,8,3) != 0x024941 || !superblock(head) { say("AppImage header error\n"); return 64; }
     say("SquashFS offset "); number(base); say(" block "); number(block_size);
     say(" codec "); number(codec); say(" inodes "); number(records); say("\n");
-    return -(2*META+2*block_size);
+    // Two decoded pages, one compressed page, two data blocks, and
+    // 256 bytes per non-root name plus 23 bytes per inode. The mapping
+    // is smaller than 3 MiB + 116 KiB, independent
+    // of the uncompressed size. No files are created on the guest disk.
+    if records > INDEX_MAX { say("SquashFS index quota\n"); return 7; }
+    name_start = DATA_START+2*block_size;
+    row_start = name_start+(records-1)*256;
+    seen_start = row_start+18*records;
+    hash_start = seen_start+records;
+    return -(hash_start+4*records);
 }

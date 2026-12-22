@@ -10,6 +10,7 @@ goose_active: .byte 0
 probe_sp: .quad 0
 probe_flags: .quad 0
 .section .rodata
+.globl idtr
 idtr: .word 256*16-1
       .quad idt
 vectors:
@@ -47,6 +48,11 @@ vectors:
     .irp reg,rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
         push %\reg
     .endr
+    cmp $ap_stack,%rsp
+    jb .Lbsp_event
+    cmp $ap_top,%rsp
+    jb ap_trap
+.Lbsp_event:
     cmpq $32, 120(%rsp)
     jne .Lsync
     cmpq $-1, irq_ticks(%rip)
@@ -148,6 +154,7 @@ idt_init:
     movb $1, idt+8*16+4(%rip)
     movb $0xee, idt+128*16+5(%rip)
     lidt idtr(%rip)
+    movb $1,ap_idt_ready(%rip)
     ret
 .size idt_init,.-idt_init
 

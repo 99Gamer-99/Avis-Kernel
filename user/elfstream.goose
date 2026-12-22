@@ -73,5 +73,13 @@ fn open_input(args: i64) -> i64 {
     length = pk_seek(fd,0,2);
     if length < 64 { return 8; }
     extent = length;
+    // Unsupported AppImage versions may arrive via the plain ELF path.
+    // Never dispatch their ELF stub as an ordinary program.
+    var ident: u8[11] = [0;11];
+    if !read_at(0,ident) { return 5; }
+    if le(ident,8,2) == 0x4941 && ident[10] != 2 {
+        say("AppImage header error\n");
+        return 64;
+    }
     return 0;
 }
