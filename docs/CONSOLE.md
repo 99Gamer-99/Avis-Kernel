@@ -158,7 +158,7 @@ kurulumunda `QEMU` değişkenini çalıştırılabilir dosyanın yoluna ayarlay�
 ```sh
 "${QEMU:-../avis-tools/qemu-system-x86_64}" \
   -machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap \
-  -m 128M -smp 1 -nodefaults -display none -no-reboot -nic none \
+  -m 128M -smp 2 -nodefaults -display none -no-reboot -nic none \
   -vga std -serial mon:stdio -boot c \
   -drive if=ide,index=0,format=raw,file=avis-calisma.img
 ```
@@ -201,6 +201,9 @@ açıktır. Süreç değişiminde ve yükleme hatasında önceki çağrı kurall
 geri gelir.
 
 Olağan program ailesi için toplam 100 zamanlayıcı kesmesi sınırı geçerlidir.
+Kalıcı diskle ilk açılışta ve parola işleminde bu sınır 400 kesmedir.
+Bir komutun fiziksel disk aktarımları için ayrıca en çok 400 kesme ayrılır.
+Her yeni disk çağrısı aynı payı tüketir. Bu süre diğer programların kotasını artırmaz.
 Konsolun varsayılan bütçesi her yeni komutta başlar. Giriş beklerken işlemcinin
 uyuduğu süre sayılmaz. Yeni süre için ilk süreç tek başına olmalı ve boş olmayan
 bir satırı başarıyla okumalıdır. Düşürülmüş süre kotaları yenilenmez.
@@ -211,11 +214,11 @@ bir satırı başarıyla okumalıdır. Düşürülmüş süre kotaları yenilenm
 standart tanıtıcıların kapanışını, `uname`, kökle sınırlı `getcwd`,
 `sched_yield`, 10 ms çözünürlüklü `CLOCK_MONOTONIC` ve
 [getdents64 dizin kayıtlarını](https://man7.org/linux/man-pages/man2/getdents.2.html)
-destekler. Dizin okuması tamamlanan kayıttan devam eder. Uygulamalar CPU 0'da
-çalışır. Bu yüzden `run /nproc` sonucu 1'dir. Göreli bekleme istekleri
+destekler. Dizin okuması tamamlanan kayıttan devam eder. `run /nproc` kullanılabilir işlemci
+sayısını gösterir. Varsayılan iki işlemcidir. `AVIS_CPUS=1` ile sayı bire iner. Göreli bekleme istekleri
 10 ms'ye yukarı yuvarlanır. İlk kısmi zaman dilimi için bir dilim daha
 ayrılır. Bir konsol komutu ve çocukları toplam 6.001 dilim kullanabilir.
-Olağan program ailesinde bu sınır 101 dilimdir. Kalıcı diskte `clock_gettime(CLOCK_REALTIME)` UTC saniyelerini verir.
+Olağan program ailesinde bu sınır 101 dilimdir. `clock_gettime(CLOCK_REALTIME)` UTC saniyelerini verir.
 
 ## İki sınırlı deney
 
@@ -229,12 +232,11 @@ Biçim ve çağrı düzeni için [Microsoft PE](https://learn.microsoft.com/en-u
 ve [x64 çağrı kuralı](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)
 esas alındı.
 
-[İkinci işlemci](../arch/x86_64/duo.S) yalnız `build/avis-duo` imajında,
-QEMU PC, xAPIC ve iki sanal işlemci düzeninde denenir.
-İşlemciler değişmeyen fiziksel sayfa haritasını ikiye böler ve boş sayfa
-sayılarını atomik olarak toplar. İkinci işlemci durur. İlk işlemci sonucu
-tek başına yaptığı sayımla karşılaştırır. Uygulamalar, kesmeler ve bellek
-ayırma tek işlemcide kalır. [Intel sistem programlama kılavuzu](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+[İkinci işlemci](../arch/x86_64/duo.S) normal çekirdeğe de bağlıdır.
+QEMU PC üzerinde iki işlemci boş sayfaları birlikte sayar.
+İlk işlemci sonucu kendi sayımıyla karşılaştırır. Ardından ikinci işlemci
+hazır kullanıcı iş parçacıklarını alır. Sistem çağrıları ve sayfa ayırma
+ilk işlemciye aittir. [Intel sistem programlama kılavuzu](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 başlatma ve kesme denetleyicisi için başvuru kaynağıdır.
 
 Testler [tests/console.mk](../tests/console.mk) içindedir. Doğrulama yalnız

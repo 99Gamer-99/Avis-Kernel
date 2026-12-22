@@ -1,5 +1,37 @@
 # Uygulama durumu
 
+## 23 Aralık 2026 · İki sanal işlemci ve Linux çağrıları
+
+Varsayılan konsol iki sanal işlemci kullanır. [Eşzamanlılık testi](../tests/cpu_work.py)
+iki işlemcide kullanıcı kodunun aynı anda ilerlediğini iki duraklatmada ölçer.
+[Grup testi](../tests/multi_lane.py) 16 görev yuvasını doldurur ve tekrar kullanır.
+[Linux ile karşılaştırma](../tests/thread_time.py) süreli bekleme, uyandırma,
+eşleme koruması, fork, wait4, execve ve çalıştırılabilir dosya yolunu sınar.
+[Başlangıç deneyi](../tests/progs/linux-startup.S) artık rseq kesmesini,
+kullanıcı işleyicisini ve sinyalden dönüşü denetler.
+[Yük testi](../tests/login_load.py) iki ve üç sanal makineyi
+aynı ana makine işlemcisinde çalıştırır. Fiziksel çok işlemcili sistem denenmedi.
+
+## 22 Aralık 2026 · Linux başlangıcı
+
+[Üç hedef](TESTING.md#linux-başlangıç-çağrıları-ve-dağıtım-araçları) tek işlemcili
+QEMU'da geçti. İki yüklemede SIGTERM bekletildi, engel kaldırılınca ebeveyn
+çocuğun sinyalle sonlandığını gördü. Üç maske değişikliği yakalandı ve geri
+alındığında test geçti. Altı GNU komutunun çıktısı ve çıkış kodu Linux ile
+eşleşti. Bu ölçüm özel sinyal işleyicisini, iş parçacıklarını veya genel TCP
+sunucusunu kapsamaz. O sürümde `rseq` kayıt isteği ENOSYS döndürüyordu.
+
+## 22 Aralık 2026 · Tek işlemcide iki iş parçacığı
+
+[Ayrı deneyde](../tests/thread_group.py) Linux ve Avis aynı programı sıfır
+çıkış koduyla tamamladı. Avis, ikinci programla iki yüklemede toplam 64 kez
+iş parçacığı açtı, bekleme ve uyandırmayı sınadı ve her çıkışta TID temizliğini
+doğruladı. Bu sonuç çok çekirdekli zamanlamayı kapsamaz.
+
+[glibc 2.44 programı](../tests/progs/linux-pthread.c) iki yüklemede de 32 kez
+yardımcı iş parçacığını oluşturup sonlanmasını bekledi. Linux ve Avis'te aynı
+`JOIN` çıktısı alındı.
+
 ## Giriş diskinde internet
 
 `make console-login` yeni disklerde [curl ve DNS](LOGIN.md#internet-ve-curl) içerir.
@@ -11,7 +43,7 @@ kullanılır. Aşağıdaki önceki ölçümlerin `net-test` satırı yalnız tan
 [Kalıcı oturum](CONSOLE.md#kalıcı-oturum) ve [çevrimdışı kurtarma](DISK_TOOLS.md#sistem-imajını-kurtarma)
 16 MiB QEMU imajı içindir. İki yeni hedefle birlikte 32 hedef vardır.
 [Komut karşılaştırması](../tests/tools_text.goose) 18 programın 21 kullanımını
-sınar. Uygulama zamanlaması tek işlemcidedir. Fiziksel donanım, genel
+sınar. Bu eski ölçümde uygulamalar tek işlemcide çalıştı. Fiziksel donanım, genel
 Windows ve AppImage desteği ile [açık güvenlik maddeleri](SECURITY.md)
 tamamlanmış sayılmaz.
 

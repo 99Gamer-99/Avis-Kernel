@@ -1,12 +1,131 @@
 # Avis Çekirdeği Test Rehberi
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 
 Proje kökünde `make clean && make && make test` çalıştırın. Son komut aşağıdaki
-yedi kontrolün ardından yirmi beş ek hedefi yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
+kontrolleri ve Makefile içindeki ek hedefleri yürütür. [Mimari belgesi](ARCHITECTURE.md) yığın yerleşimini
 ve hangi çağrıda hangi yazmaçların korunacağını gösterir.
+
+## Yük, işlemci ve Linux çağrıları
+
+[Seri giriş testi](../tests/login_reader.py) ana zincirde `make login-reader-test`
+ile çalışır. Hata yazısının sekiz bölünme noktası, tek tek baytlar, yarıda
+kapanan kanal ve iki istem arasındaki bölünme denetlenir. Hata kodu okunabildiğinde
+rapora eklenir. Benzer fakat farklı bir yazı normal giriş olarak kaldı.
+
+Konsol ve yük testinde varsayılan sanal işlemci sayısı ikidir. Tek işlemci için `AVIS_CPUS=1` kullanın.
+`make AVIS_CPUS=2 console-login` ve `make AVIS_CPUS=2 login-load-test` iki
+sanal işlemci sunar. Yük testi her açılışta QEMU’daki işlemci sayısını doğrular.
+İkinci işlemcinin gerçekten çalıştığı ayrıca ölçülür.
+
+Linux ana makinede aynı testi farklı disk erişimiyle karşılaştırmak için
+`make QEMU=tests/qemu_uring.py login-load-test` çalıştırın.
+[QEMU başlatıcısı](../tests/qemu_uring.py) tek IDE açılış diskine
+`aio=io_uring` ekler. Disk önbelleği, yazma onayı, saat ve süre sınırları değişmez.
+Bu kip QEMU ve ana sistemde io_uring desteği gerektirir. Varsayılan kip ayrı
+sınanır. Bir kipteki başarı diğerinin sonucunu değiştirmez.
+
+Aşağıdaki kontrollerden her biri beklenti karşılanmazsa hata döndürür. Tam kabul için hepsi geçmelidir.
+İlk hatadan sonraki sonuçları da almak için `make -k login-load-test linux-calls-test cpu-work-test cpu-parallel-test` çalıştırın.
+
+* [Yük testi](../tests/login_load.py) sadece geçici giriş diskleri kullanır. Bir
+  ana makine işlemcisinde üç kez iki, ardından bir kez üç sanal makine yarışır.
+  Kurulum, yanlış parolanın reddi, giriş, gecikmeli yerel HTTP yanıtı, diske yazma
+  ve yeniden açılışta okuma sınanır. İstem süresi altı saniyedir. Dış internet
+  için ayrıca `make internet-test` gerekir.
+* [Çağrı testi](../tests/linux_calls.py) aynı iki ELF dosyasını Linux’ta birer,
+  Avis’te ikişer kez çalıştırır. [rseq](../tests/progs/rseq-abi.S) kaydı,
+  yinelenen kayıt, hizalama, uzunluk ve kaydı silme ile
+  [SIGUSR1](../tests/progs/signal-handler.S) işleyicisi, SIGKILL reddi ve
+  işleyiciden iki kez dönüş kontrol edilir.
+* [İşlemci testi](../tests/cpu_work.py) tek ve çift işlemcide
+  [iki iş parçacığıyla](../tests/progs/cpu-work.S) toplam 1.048.576 atomik
+  artış, gerçek işlemci kimlikleri ve kaynak iadesini denetler.
+  `cpu-parallel-test` ayrıca iki ayrı duraklatmada iki işlemcinin de kullanıcı
+  kodu içinde olduğunu ve her iki sayacın ilerlediğini görmek ister. Sadece
+  işlemcilerin açılışta sayılması veya sırayla iş yapması bu koşulu karşılamaz.
+
+## İş parçacığı sınırları
+
+`make multi-lane-test thread-time-test` her iki işlemci düzenini sınar.
+[Çoklu görev deneyi](../tests/multi_lane.py) ana görev ve 15 yardımcıyla üç
+kez tüm yuvaları kullanır. Aynı adreste tekli ve toplu uyandırmayı, kimlik
+temizliğini ve sayfa iadesini denetler. [glibc programı](../tests/progs/multi-pthread.c)
+aynı anda dört yardımcı ve ayrı yerel değerler kullanır.
+
+[Süre deneyi](../tests/thread_time.py) aynı [ELF dosyasını](../tests/progs/thread-time.S)
+Linux ve Avis'te çalıştırır. Süre dolmadan uyanma, gerçek zaman aşımı,
+geçersiz süre, uyuyan iş parçacığı, etkin grupla eşleme değişikliği, hatalı
+execve, fork, wait4, başarılı execve ve `/proc/self/exe` kontrol edilir.
+Üç hatalı derleme sırasıyla 4, 7 ve 23 numaralı denetimleri tetikler.
+Özgün kaynak geri konduğunda çıkış sıfır olmalıdır.
+
+`make parallel-guards-test` [beş iş parçacığında](../tests/progs/multi-signal.c)
+işlemci maskesini, `rseq` kaydını ve her bir iş parçacığına on kez sinyal
+gönderilip dönüldüğünü sınar. Linux ve Avis aynı dosyayı çalıştırır.
+[Ayrı kopyalarda](../tests/parallel_guards.py) ikinci işlemci devre dışı
+bırakılır, `rseq` iptal adresi atlanır ve sinyalden dönerken kayan nokta
+yazmaçları geri yüklenmez. Sırayla iki sıfır işlemci kimliği, 72 ve 81
+numaralı hata adımları görülmelidir. Her geri alışın ardından derlenen
+çekirdek özgün dosyayla bayt bayt aynı olmalı ve aynı sınamayı geçmelidir.
+
+`make thread-group-test` ana zincire dahildir. [Aynı program](../tests/progs/thread-group.S)
+Linux ve Avis'te eksik bayrakları EINVAL ile reddettikten sonra ayrı, 16 bayt
+hizalı yığın ve TLS ile bir iş parçacığı açtı. Süreç kimliği aynı, iş parçacığı
+kimlikleri farklıydı. Çocuk ortak belleğe yazdı ve çıkışta TID sıfırlandı.
+
+[Yalnız Avis için sınır testi](../tests/progs/thread-abi.S) her yüklemede 32 çift
+çalıştırır. [Denetleyici](../tests/thread_group.py) iki yüklemenin çıktısını,
+çıkış kodunu ve geri alınan sayfaları kontrol eder. Üç özel derlemede yığın
+hizalama hatası, futex maskesi ve değer karşılaştırması değiştirilince sırasıyla
+1, 14 ve 10 numaralı hatalar görüldü. Değişiklikler geri alınınca üçü de geçti.
+
+| Çağrı | Geçen örnek | Reddetme ve sınır |
+| --- | --- | --- |
+| clone | 0x1390f00, ayrı yığın, TLS ve iki TID çıktısı | Eksik bayrak, hizasız yığın veya TID, yığındaki TLS veya TID için EINVAL. Yazılamaz alan EFAULT. Aynı yığın veya dolu görev tablosu EAGAIN. Kullanılan yığının korumasını değiştirme EBUSY |
+| futex | Özel WAIT ve WAKE, WAIT_BITSET ve WAKE_BITSET, eşleşmeyen maske ile sıfır uyanma | Hizasız adres ve boş maske EINVAL, geçersiz adres EFAULT, farklı değer EAGAIN, tek başına bekleme EDEADLK, süre dolunca ETIMEDOUT, REQUEUE ENOSYS |
+| mmap | MAP_STACK ile 4096 baytlık anonim özel sayfaya yazma, okuma ve munmap | Aynı bayraklarla çalıştırma isteği EINVAL |
+
+[Dinamik glibc 2.44 örneği](../tests/progs/linux-pthread.c) aynı hedefte Linux'ta
+bir, Avis'te iki kez çalıştı. glibc, 1 baytlık yığın isteğini EINVAL ile reddetti.
+64 KiB yığınla her yüklemede 32 kez `pthread_create` ve `pthread_join` geçti.
+İş parçacığının yerel değişkeni (TLS) her seferinde başlangıç değerini aldı.
+Ebeveynin değeri değişmedi. Paylaşılan sonuç, dönen adres, süreç ve iş
+parçacığı kimlikleri denetlendi. İki yüklemede de çıktı `JOIN`, çıkış kodu 0 idi.
+
+Bu deney tek sanal işlemcide yürütülür. Aynı anda iki fiziksel çekirdekte
+çalıştırmayı veya tüm pthread çağrılarını ölçmez.
+
+## Linux başlangıç çağrıları ve dağıtım araçları
+
+`make linux-startup-test mask-fork-test linux-tools-test` üç hedefi birlikte çalıştırır.
+Üçü de `make test` zincirine dahildir. Ölçüm x86-64, tek sanal işlemci ve seri çıkışla yapıldı.
+
+[Başlangıç programı](../tests/progs/linux-startup.S) her adım için ayrı bir hata
+numarası kullanır. [Çalıştırıcı](../tests/linux_startup.py) aynı konukta iki yüklemeyi,
+çocuk sürecin yazdığı `P` işaretini, çıkış durumunu ve geri alınan sayfaları denetler.
+
+| Çağrı | Geçen örnek | Reddetme ve sınır |
+| --- | --- | --- |
+| rseq | 32 baytlık kayıt, işlemci kimliği, kesilince iptal adresi ve kaydı kaldırma | Hizasız adres, uzunluk ve bayrak EINVAL. Yinelenen kayıt EBUSY |
+| ioctl | UDP soketinde FIONBIO, F_GETFL ile gözlenir. FIONREAD boş kuyruk için 4 bayt sıfır yazar | Sayfayı aşan girdi ve salt okunur çıktı EFAULT, açık seri uçta TIOCGWINSZ ENOTTY, kapalı tanıtıcı EBADF, ham seri TCGETS2 ENOTTY |
+| gettid, getresuid, getresgid | Ana süreç 1, çocuk 2. Kimliklerin üçer kopyası 1234 ve 5678 | Kimlik çıktılarında sınır aşımı ve salt okunur adres EFAULT, önceki değerler korunur |
+| rt_sigaction | 32 bayt kayıt ve 8 bayt küme ile SIGTERM için yok say ve varsayılana dön | 0, 65, SIGKILL, SIGSTOP ve hatalı boyut EINVAL, dönüş kodu belirtilmemiş işleyici EOPNOTSUPP, eksik sayfa EFAULT |
+| rt_sigprocmask, rt_sigpending | 8 bayt maske, engelleme, sorgu ve serbest bırakma | Hatalı işlem veya boyut EINVAL, yazılamaz adres EFAULT |
+| kill, tkill, tgkill | Kendine sinyal, sinyal 0 ve bekleyen SIGTERM. Engeli açınca wait4 durumu 15 | Olmayan hedef ESRCH, geçersiz numara EINVAL, kendine SIGSTOP EOPNOTSUPP |
+
+[Maske deneyi](../tests/mask_fork.py) aynı [programı](../tests/progs/mask-fork.S)
+Linux ve Avis üzerinde çalıştırır. Çocuk maskeyi devralır. Çocuğun değişikliği
+ebeveyni etkilemez. SIGKILL ve SIGSTOP engellenemez. Üç özel kopyada sırayla
+maske filtresi, işlem denetimi ve kalıtım değiştirildiğinde 2, 3 ve 7 numaralı
+hatalar gözlendi. Geri alınan her değişiklikten sonra ikili dosya eşleşti ve test geçti.
+
+[Dağıtım karşılaştırması](../tests/linux_tools.py) sistemde kurulu dinamik GNU
+`seq`, `printf` ve `env` araçlarını kullanır. Linux referansında ortam boştur.
+Her programın bir geçerli ve bir hatalı komutunu Avis iki kez çalıştırır.
+Çıktı baytları, yazılan kanal ve çıkış kodu eşleşmelidir.
 
 ## Metin konsolu ve yeni açılış deneyleri
 
@@ -641,8 +760,8 @@ yalnız 1’e sekiz bayt yazılır ve 2’ye yazma yoktur.
 
 [Linux izi](../tests/linux.gdb) `execve` sonrasını kaydeder. Giriş ve çıkış
 çiftleriyle birlikte 17 çağrı beklenir. Son `exit_group` dönmez.
-Avis’te karakter aygıtı nedeniyle ek `ioctl` görülür. `ioctl` ve `rseq`
-ENOSYS, `readlinkat` ENOENT ile sonuçlanır. `getrandom` ENOSYS denemesinde
+Avis’te karakter aygıtı nedeniyle ek `ioctl` görülür. Ham seri çıkıştaki `ioctl` ENOTTY verir.
+`rseq` kaydedilir ve `readlinkat` 11 baytlık `/hello-libc` yolunu döndürür. `getrandom` ENOSYS denemesinde
 glibc `clock_gettime` çağrısını yineleyip süre sınırına ulaştı. Bu yüzden
 0..16 baytlık istekler desteklenir. RDRAND arızasında EAGAIN döner.
 
@@ -809,7 +928,7 @@ Ek konuk izinde GDB ile sistem çağrısı girişindeki yazmaçlar ve
 dönüşteki RAX okundu. Arşivdeki `avis-iz.tsv` iki yüklemede de hello-dyn
 için 30, hello-math için 41, eksik kitaplık için 8 çağrı içerir. İlk
 newfstatat konukta −2, Linux'ta 0 döndü. Konuğun access denemesi −2,
-rseq ve ioctl çağrıları −38 verdi. Bu örneklerde yükleyici veya libc
+Bu eski izde rseq ve ioctl çağrıları −38 verdi. Bu örneklerde yükleyici veya libc
 diğer yoldan devam etti. Çağrı dizilerinin eşitliği iddia edilmiyor.
 
 İlk Linux çağrısı 262. `make dynamic-probe`, `avis-run dyn` kipinde

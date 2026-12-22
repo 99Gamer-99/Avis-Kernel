@@ -5,10 +5,10 @@ QEMU ?= $(or $(wildcard ../avis-tools/qemu-system-x86_64),qemu-system-x86_64)
 ARCH := arch/x86_64
 SOURCES := kernel.goose $(wildcard src/*.goose src/format/*.goose)
 ARCH_OBJECTS := build/boot.o build/serial.o build/context.o
-OBJECTS := $(ARCH_OBJECTS) build/interrupts.o build/preempt.o build/spaces.o build/ata.o build/virtio.o build/application.o build/entry.o build/kernel.o
+OBJECTS := $(subst build/boot.o,build/boot-duo.o,$(ARCH_OBJECTS)) build/interrupts.o build/preempt.o build/spaces.o build/ata.o build/virtio.o build/application.o build/entry.o build/kernel.o
 LDFLAGS := -m elf_x86_64 -nostdlib --gc-sections --build-id=none -T $(ARCH)/kernel.ld
 CFLAGS := -m64 -std=gnu11 -Os -ffreestanding -fstack-protector-all -mstack-protector-guard=global \
-          -fstack-clash-protection -fno-strict-overflow -fno-pie \
+          -fstack-clash-protection -fno-strict-overflow \
           -mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables \
           -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 .DELETE_ON_ERROR:
@@ -24,12 +24,13 @@ build/kernel.c build/kernel.h &: $(SOURCES) $(GOOSE) Makefile | build
 	    --header build/kernel.h -o build/kernel.c kernel.goose
 
 # Goose strings are length-delimited byte arrays, without a trailing NUL.
+# Use RIP-relative references for Goose data to keep the one-page ASLR table bounded.
 build/kernel.o: build/kernel.c $(ARCH)/avis_runtime.h Makefile
-	$(CC) $(CFLAGS) -I$(ARCH) -Wno-unused-function -Wno-unused-const-variable \
+	$(CC) $(CFLAGS) -fPIE -I$(ARCH) -Wno-unused-function -Wno-unused-const-variable \
 	    -Wno-unterminated-string-initialization -c $< -o $@
 
 build/entry.o: $(ARCH)/entry.c build/kernel.h Makefile
-	$(CC) $(CFLAGS) -Ibuild -c $< -o $@
+	$(CC) $(CFLAGS) -fno-pie -Ibuild -c $< -o $@
 
 build/%.o: $(ARCH)/%.S Makefile | build
 	$(CC) -m64 -c $< -o $@
@@ -76,7 +77,19 @@ app-test: build/hello-libc build/libc-contract build/brk-limit build/fp $(FAULT_
 	python3 -B tests/size_limits.py $(abspath $(GOOSE)) $(QEMU)
 	python3 -B tests/test_apps.py $(abspath $(GOOSE)) $(QEMU)
 
-test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test entropy-test rights-test identity-test permissions-test paths-test media-test aslr-test protection-test library-test resources-test console-test win-test duo-test tools-test system-test
+test: check boot-test abi-test memory-test fault-test security-test app-test read-test mmap-test process-test disk-test net-test dynamic-probe hardware-test appimage-test disk-tools-test quota-test entropy-test rights-test identity-test permissions-test paths-test media-test aslr-test protection-test library-test resources-test console-test win-test duo-test tools-test system-test mask-fork-test linux-startup-test linux-tools-test thread-group-test login-reader-test tcp-listen-test
+
+.PHONY: mask-fork-test
+mask-fork-test: avis-kernel build/mask-fork
+	python3 -B tests/mask_fork.py $(abspath $(GOOSE)) $(QEMU)
+
+.PHONY: linux-tools-test
+linux-tools-test: avis-kernel
+	python3 -B tests/linux_tools.py $(QEMU) avis-kernel
+
+.PHONY: linux-startup-test
+linux-startup-test: avis-kernel build/linux-startup
+	python3 -B tests/linux_startup.py $(QEMU) avis-kernel
 
 .PHONY: resources-test
 resources-test: avis-kernel build/resources build/hello-static
@@ -251,8 +264,15 @@ build/avis-console.iso: tests/iso.py build/console-boot.o avis-kernel build/avis
 	cd build/console-cd && python3 -B ../../tests/iso.py
 	mv build/console-cd/build/avis.iso $@
 
+# Only select the virtual hardware here. CPU placement is checked separately.
+AVIS_CPUS ?= 2
+ifneq ($(AVIS_CPUS),1)
+ifneq ($(AVIS_CPUS),2)
+$(error AVIS_CPUS must be 1 or 2)
+endif
+endif
 CONSOLE_MACHINE := -machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap \
-    -m 128M -smp 1 -nodefaults -display none -no-reboot -nic none -vga std
+    -m 128M -smp $(AVIS_CPUS) -nodefaults -display none -no-reboot -nic none -vga std
 WIRED_NIC := -netdev user,id=avis \
     -device virtio-net-pci,disable-modern=on,addr=0x5,mac=52:54:00:12:34:56,romfile=,netdev=avis,rx_queue_size=256,tx_queue_size=256
 WIRED_MACHINE := $(subst -nic none,,$(CONSOLE_MACHINE)) $(WIRED_NIC)
@@ -366,10 +386,57 @@ system-recover system-put system-get login-recover login-put: tools/rescue.goose
 	ln -T -- "$$d/out" "$$AVIS_TO"
 
 # Keep kernel-only mutation builds independent of the login dependencies.
-ifneq ($(filter build/net/curl internet-test wired-test console-login% login-% build/avis-login% .avis-login%,$(MAKECMDGOALS)),)
+ifneq ($(filter build/net/curl internet-test wired-test tcp-delay-test console-login% login-% build/avis-login% .avis-login%,$(MAKECMDGOALS)),)
 include user/login.mk
 endif
 
 ifneq ($(filter test stream-mutations stream-test stream-probe console-stream build/avis-paket build/avis-elf,$(MAKECMDGOALS)),)
 include tests/stream.mk
 endif
+
+.PHONY: thread-group-test
+thread-group-test: avis-kernel build/thread-group build/thread-abi
+	python3 -B tests/thread_group.py $(QEMU) avis-kernel $(abspath $(GOOSE))
+
+.PHONY: tcp-listen-test
+tcp-listen-test: avis-kernel build/tcp-listen
+	python3 -B tests/tcp_listen.py $(QEMU) avis-kernel
+
+.PHONY: login-reader-test login-load-test
+login-reader-test:
+	python3 -B tests/login_reader.py
+
+# Disposable login fixtures need the optional user-space packages.
+login-load-test: login-reader-test build/avis-login.img
+	python3 -B -u tests/login_load.py "$(QEMU)" $(AVIS_CPUS) $(WIRED_NIC)
+
+.PHONY: cpu-work-test
+cpu-work-test: avis-kernel build/cpu-work
+	python3 -B tests/cpu_work.py "$(QEMU)" avis-kernel
+
+.PHONY: linux-calls-test
+linux-calls-test: avis-kernel build/rseq-abi build/signal-handler
+	python3 -B tests/linux_calls.py "$(QEMU)" avis-kernel
+
+.PHONY: cpu-parallel-test
+cpu-parallel-test: avis-kernel build/cpu-work
+	python3 -B tests/cpu_work.py "$(QEMU)" avis-kernel parallel
+
+.PHONY: multi-lane-test
+multi-lane-test: avis-kernel build/multi-lane
+	python3 -B tests/multi_lane.py "$(QEMU)" avis-kernel
+
+.PHONY: thread-time-test
+thread-time-test: avis-kernel build/avis-aslr build/thread-time
+	python3 -B tests/thread_time.py "$(QEMU)" avis-kernel $(abspath $(GOOSE))
+
+.PHONY: parallel-guards-test
+parallel-guards-test: avis-kernel build/linux-startup build/cpu-work
+	python3 -B tests/parallel_guards.py "$(QEMU)" avis-kernel $(abspath $(GOOSE))
+
+test: linux-calls-test cpu-work-test cpu-parallel-test multi-lane-test thread-time-test parallel-guards-test
+
+.PHONY: tcp-delay-test
+tcp-delay-test: build/avis-login.img
+	python3 -B -u tests/syn_delay.py "$(QEMU)" $(AVIS_CPUS)
+wired-test: tcp-delay-test

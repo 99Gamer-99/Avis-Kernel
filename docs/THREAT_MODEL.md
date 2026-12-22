@@ -1,13 +1,18 @@
 # Avis tehdit modeli
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 Model, iki yerleşik görev ile dışarıdan Multiboot modülü olarak verilen
 statik ELF64 ve sınırlı PIE programlarının Ring 3 sınırını kapsar. Açılış yükleyicisine
 ve komut satırını seçen testçiye güvenilir. Modülün içeriği, sistem çağrısı
-numarası, adresler ve uzunluklar güvenilmez girdilerdir. Aynı anda bir işlemci bir kullanıcı bağlamını yürütür. Her bağlam
-yalnız kendi okunabilir baytlarını COM1’e gönderebilir. Seri çıktısı
+numarası, adresler ve uzunluklar güvenilmez girdilerdir. Aynı süreçten iki kullanıcı bağlamı eşzamanlı
+çalışabilir. İkinci işlemci kullanıcı adres alanından çıkıp bağlamını teslim
+etmeden çekirdek ortak eşlemeleri veya tanıtıcıları değiştirmez.
+Bellek yalıtımının sınırı süreçtir.
+[Aynı sürecin iki iş parçacığı](../tests/progs/linux-pthread.c) ortak belleği
+değiştirebilir. Ayrı iş parçacığı kimlikleri ve yerel değerler birbirlerinin
+belleğine erişimi engellemez. COM1’e yalnız sürecin okuyabildiği baytlar gönderilebilir. Seri çıktısı
 güvenilmez veri olarak ele alınır. Linux üzerinde yerel derlenmiş referanslar ve üretilmiş test paketi
 kullanılır. Linux testleri çekirdek altında çalışan konuklara ana makinenin
 dosya sistemini açmaz.
@@ -117,7 +122,7 @@ Gerçek aygıtlar, DMA ve firmware doğrulanmadı.
 | Girdi ve aşama | Ölçülen koruma | Açık kalan |
 | --- | --- | --- |
 | 3 · Yollar, tanıtıcılar ve disk | [AVFS](../tests/fileio.py) kökte kalır. [AD01](../tests/disk.py) 8 sektör, sahiplik, uzunluk ve kayıt ilişkilerini sınar | Disk yalnız özel QEMU imajıdır. AD01 için kesinti kurtarması yok. [AD02](../tests/wide.py) ve [AD03](../tests/large.py) iki sürüm ve CRC ile yarım imajı sınar |
-| 3 · Kullanıcı belleği ve süreç | [VMA](../tests/vm.py) ve [süreç](../tests/processes.py) birlikte sınanır. Özel sayfalar kopyalanır, dosya konumu paylaşılır | Çok çekirdekli eşzamanlılık ve genel hesap sistemi yok |
+| 3 · Kullanıcı belleği ve süreç | [VMA](../tests/vm.py) ve [süreç](../tests/processes.py) deneylerinde `fork` özel sayfaları kopyalar, dosya konumunu paylaşır. [İş parçacığı deneyinde](../tests/thread_group.py) adres alanı ortaktır. Geçersiz yığın ve yazılamayan kimlik adresleri reddedilir | Tek işlemcide bir ana iş parçacığı ve bir eş sınandı. İşlemciler arası yarışlar ve genel hesap sistemi kapsam dışındadır |
 | 3 · Soket ve paket | [Paket sınamaları](../tests/network.py) hedef, tampon, port, sıra, uzunluk ve sağlama toplamını denetler. [Dış istekler](../tests/internet.py) QEMU kullanıcı ağı üzerinden çıkar | Uzak eş ve DNS yanıtları güvenilmezdir. Kayıp, yoğun trafik, kötü niyetli aygıt, DMA yalıtımı ve genel ağ erişim politikası sınanmadı |
 | 3 · Yorumlayıcı ve kitaplık | [PIE ve yorumlayıcı](../tests/dynamic.py) yol, izin, ELF yapısı ve bütçe denetiminden geçer. [Kitaplık kodu](../tests/library.py) dosya aralığı ve yürütme izni denetiminden geçer. Hata ardından sağlam program yürür | Test kitaplıklarının içeriğine güvenilir. İmza denetimi yok. PIE ve ld.so adreslerinin tahmin edilemezliği kanıtlanmadı |
 | 4 · Arşiv ve çıkarılan kod | [Üretilen paket](../tests/test_package.py) ad, boy, kip, bağlantı ve silme denetimlerinden geçer. Dış ELF çalıştırılmaz | Çocuğa ayrı izin alanı sağlanmaz. Dış kaynaktan paket ve eşzamanlı çıkarma denenmedi |

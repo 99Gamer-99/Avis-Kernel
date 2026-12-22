@@ -25,7 +25,7 @@ geçici değişikliklerle açar. `cat /oku`, `run /selam 42` ve
 [Dosya aktarımı](docs/DISK_TOOLS.md#dosya-aktarımı) için `make system-put` ve `make system-get` kullanılır.
 `make console-tools` ise ayrı bir oturumda 18 yerel GNU aracını açar.
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 [Tehdit modeli](docs/THREAT_MODEL.md) · [Güvenlik durumu](docs/SECURITY.md)
@@ -48,7 +48,7 @@ Genel Linux, Windows ve AppImage uygulama desteği henüz yok.
 disk, ağ, PIE, VGA/PS/2, BIOS, AppImage, disk aracı, süreç kotası,
 rastgelelik, tanıtıcı hakları, kimlik, izinler, yollar, salt okunur ortam,
 adres yerleşimi, işlemci korumaları, kitaplıklar, aile kotaları, metin
-konsolu, PE32+ örneği, iki işlemcili sayfa sayımı, Linux komutları ve
+konsolu, PE32+ örneği, iki işlemcide sayfa sayımı ve eşzamanlı yürütme, Linux komutları ve
 sistem diski kurtarmasını sınar.
 [32 hedefin kapsamı](docs/TESTING.md) ve [güvenlik durumu](docs/SECURITY.md)
 ayrı belgelenmiştir. `make disk-tools-test` ve `make quota-test` ayrı
@@ -63,7 +63,11 @@ kalıbı QEMU'da sanal CD olarak açar. Gerçek donanım denenmedi.
 `make dynamic-probe` için [testte kullanılan glibc dosyaları](docs/TESTING.md)
 ve PIE üreten bir GCC gerekir. Test verisi `build/` altında kalır.
 `make disk-test` `build/` altında üretilen AD01, AD02 ve AD03 imajlarını kullanır.
-`make duo-test` dışında tek işlemcili QEMU kullanılır. Gerçek disk bağlamayın.
+Konsol varsayılan olarak iki sanal işlemciyle açılır. Tek işlemci için
+`make AVIS_CPUS=1 console-login` kullanın. Gerçek disk bağlamayın.
+`make cpu-parallel-test multi-lane-test thread-time-test` iki işlemcinin eşzamanlı
+ilerlemesini, iş parçacıklarını ve zaman aşımlarını denetler. [Yük deneyi](docs/TESTING.md#yük-işlemci-ve-linux-çağrıları)
+geçici disklerde çalışır.
 `make win-test`, `make console-mixed` ve `make console-test` ayrıca llvm-mc,
 llvm-dlltool ve lld-link gerektirir. [Karma oturumda](docs/CONSOLE.md)
 `run /echo ilk`, `win /merhaba.exe` ve `run /echo son` aynı kabukta çalışır.
@@ -107,7 +111,7 @@ cmake --build ../goose/build --parallel
 
 - `arch/x86_64/boot.S` ve `kernel.ld` koruma sayfaları hariç ilk 2 MiB belleği aynı fiziksel adreslere eşler ve 24 KiB açılış yığını kurar. `entry.c`, Goose'u başlatıp `avis_boot` işlevine geçer.
 - `avis_runtime.h` gerekli Goose çalışma zamanı işlevlerini sağlar. C başlıkları derleme sırasında gerekir. Son ikili libc ya da işletim sistemi gerektirmez. Goose için dinamik veri yığını sınırı sıfırdır. Başlangıçta tek bir 128 baytlık tanımlayıcı için statik alan kullanılır. Goose sürümü değişirse bu arayüz yeniden doğrulanmalıdır.
-- `src/memory.goose` iki 8 KiB yığın ve aradaki eşlenmemiş 8 KiB için 24 KiB alandan 16 bayt hizalı alan ayırır. `src/pages.goose` Multiboot haritasına göre 4 GiB üzeri dahil fiziksel çerçeveleri yönetir. Adres kapsamı işlemci genişliği ve 1 TiB ile sınırlıdır. `src/scheduler.goose` dört yuvalı sıra tutar. Zorunlu geçiş ve kullanıcı yalıtımı ayrı deneylerdir. Çok işlemcili kilitleme henüz yoktur.
+- `src/memory.goose` iki 8 KiB yığın ve aradaki eşlenmemiş 8 KiB için 24 KiB alandan 16 bayt hizalı alan ayırır. `src/pages.goose` Multiboot haritasına göre 4 GiB üzeri dahil fiziksel çerçeveleri yönetir. Adres kapsamı işlemci genişliği ve 1 TiB ile sınırlıdır. `src/scheduler.goose` dört yuvalı sıra tutar. Zorunlu geçiş ve kullanıcı yalıtımı ayrı deneylerdir. Kullanıcı iş parçacıkları iki işlemcide çalışabilir. Çekirdek verilerini yalnız başlatan işlemci değiştirir.
 - `src/format/` ELF32/ELF64 (little-endian) ve PE32/PE32+ başlıklarını tanır. Uygulama yükleme ayrı bir yoldadır. `src/loader.goose` statik ELF64 ve dosya sistemli profillerde PIE kabul eder. `src/syscall.goose` [sınırlı Linux çağrılarını](docs/ARCHITECTURE.md) işler. Gerçek donanım ve sonraki aşamaların güvenlik kontrolleri bu testlere dahil değildir.
 
 ## Başvuru

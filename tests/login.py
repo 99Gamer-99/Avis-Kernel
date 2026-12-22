@@ -4,6 +4,7 @@ from pathlib import Path
 import ctypes as ct
 import json
 import os
+import re
 import secrets
 import select
 import shutil
@@ -16,6 +17,7 @@ import time
 import zlib
 
 BOOT = Path("build/avis-login.img")
+FAULT = b"APP FAULT"
 PROMPT = b"avis> "
 LOGIN = b"Login: "
 PASS = b"Password: "
@@ -36,7 +38,8 @@ class Guest:
         self.p, self.qmp, self.folder = p, qmp, folder
         self.read = bytearray()
         self.serial = bytearray()
-        require("QMP" in json.loads(qmp.readline()), "no QMP")
+        greeting = qmp.readline()
+        require(greeting and "QMP" in json.loads(greeting), "no QMP")
         self.command("qmp_capabilities")
 
     def command(self, name, **arguments):
@@ -54,9 +57,24 @@ class Guest:
             require(time.monotonic() < stop, "timeout waiting for "+repr(term[:30]))
             if select.select([self.p.stdout], [], [], .1)[0]:
                 chunk = os.read(self.p.stdout.fileno(), 16384)
-                require(chunk and b"APP FAULT" not in chunk, "guest stopped")
-                self.read += chunk
+                # A fault can straddle reads, even across two different prompts.
+                start = max(0, len(self.serial) - len(FAULT) + 1)
                 self.serial += chunk
+                require(chunk, "guest stopped")
+                pos = self.serial.find(FAULT, start)
+                if pos >= 0:
+                    # Preserve the numeric reason only. Never log user input.
+                    # An incomplete line is still an unconditional failure.
+                    while len(self.serial) - pos < 24 and b"\n" not in self.serial[pos:]:
+                        if not select.select([self.p.stdout], [], [], .05)[0]:
+                            break
+                        more = os.read(self.p.stdout.fileno(), 24)
+                        if not more:
+                            break
+                        self.serial += more
+                    match = re.match(rb"APP FAULT ([0-9]+) ", self.serial[pos:])
+                    raise RuntimeError("guest stopped" + (f" (APP FAULT {int(match[1])})" if match else ""))
+                self.read += chunk
         end = self.read.index(term)+len(term)
         reply = bytes(self.read[:end])
         del self.read[:end]
@@ -109,15 +127,15 @@ class Guest:
 
 
 @contextmanager
-def boot(qemu, image, network="none", *, volume=None):
+def boot(qemu, image, network="none", *, volume=None, cpus=1):
     with tempfile.TemporaryDirectory(dir="build") as folder:
         folder = Path(folder)
         # Keep the Unix socket name short even in a deeply nested checkout.
         path = os.path.relpath(folder / "qmp")
         cmd = [qemu, "-machine", "pc-i440fx-11.1,accel=tcg", "-cpu", "qemu64,+rdrand,+smep,+smap",
-               "-m","128M","-smp","1","-nodefaults","-display","none","-no-reboot",
+               "-m","128M","-smp",str(cpus),"-nodefaults","-display","none","-no-reboot",
                *(network if isinstance(network, list) else ["-nic",network]),
-               "-vga","std","-serial","stdio","-qmp",f"unix:{path},server=on,wait=off"]
+               "-vga","std","-serial","stdio","-qmp",f"unix:{path},server=on,wait=on"]
         if volume is None:
             cmd += ["-boot","c","-drive",f"if=ide,index=0,format=raw,file={image}"]
         else:
@@ -133,6 +151,10 @@ def boot(qemu, image, network="none", *, volume=None):
                             break
                         except (FileNotFoundError, ConnectionRefusedError):
                             time.sleep(.01)
+                        if p.poll() is not None:
+                            raise RuntimeError(f"QEMU exited before QMP ({p.returncode})")
+                    else:
+                        raise RuntimeError("QMP socket unavailable")
                     with conn.makefile("rwb") as io:
                         vm = Guest(p, io, folder)
                         yield vm

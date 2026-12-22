@@ -123,7 +123,8 @@ _start:
     /* Invalid, zero and nonzero waits. An actual elapsed-time check rejects
      * a stub that accepts the request and returns without sleeping. */
     check 68,230,2,0,short,0,-22
-    check 69,230,1,1,short,0,-22
+    check 69,230,1,2,short,0,-22
+    check 90,230,1,1,zero,0,0
     check 70,230,1,0,0,0,-14
     check 71,230,0,0,bad_sec,0,-22
     check 72,35,bad_ns,0,0,0,-22

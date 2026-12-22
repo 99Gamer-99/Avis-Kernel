@@ -56,7 +56,7 @@ def cases():
         ("split", "pos += part;", "pos = stop;"),
         ("short", "return length as i64;", "return length as i64 - 1;"),
         ("ENOSYS", "var result = -38;", "var result = 0;"),
-        ("register", "frame[14] = result", "frame[3] = 0; frame[14] = result"),
+        ("register", "\n    frame[14] = result as u64;", "\n    frame[3] = 0; frame[14] = result as u64;"),
         ("exit", "app_status = (frame[9] & 255) as i64;", "app_status = 1;"),
     ):
         yield name, "abi", SYS, old, new
@@ -84,7 +84,9 @@ def cases():
     yield "close", "abi", IMAGE, "map_owned(0);", ""
     yield "dirty-entry", "dirty", IMAGE, "vm_wipe(buf,i*PAGE); }\n    put64(buf, 0", "buf[i*PAGE] &= 255; }\n    put64(buf, 0"
     yield "dirty-exit", "abi", IMAGE, "vm_wipe(buf,i*PAGE); }\n    for i in nframes", "buf[i*PAGE] &= 255; }\n    for i in nframes"
-    yield "still-live", "abi", SYS, "app_live = false;\n        return 1;", "app_live = true;\n        return 1;"
+    # Select normal exit only. Default signal delivery has its own teardown.
+    exit_path = "app_live = false;\n        return 1;\n    }\n    if frame[17] < USER_BASE"
+    yield "still-live", "abi", SYS, exit_path, exit_path.replace("false", "true")
     yield "double-free", "hello", IMAGE, " || give_page(states, addr)", ""
     for name, old, new in (
         ("privilege", "launch[3] | 3", "launch[3] | 7"),
@@ -138,7 +140,8 @@ def cases():
         yield "p3-AT_"+key, "hello", IMAGE, old, old+"+1"
 
     for name, old, new in (
-        ("stat-fd", "fd != 2 { return -9; }\n    var stat", "false { return -9; }\n    var stat"),
+        ("stat-fd", "fd != 2 && !(console_boot && fd == 0) { return -9; }\n    var stat",
+         "false { return -9; }\n    var stat"),
         ("stat-zero", "[0; 144]", "[90; 144]"),
         ("stat-links", "stat, 16, 1", "stat, 16, 2"),
         ("stat-mode", "0x2190", "0x2180"),
@@ -165,13 +168,13 @@ def cases():
         ("link-size", "size == 0 || size > 0x7fffffff", "size > 0x7fffffff"),
         ("link-max", " || size > 0x7fffffff", ""),
         ("link-path", "name.len+1", "name.len"),
-        ("link-dest", "if !user_span(buf, dest, size, true) { return -14; }", "if dest == 0 { return -14; }"),
+        ("link-dest", "if !user_span(buf, dest, count, true) { return -14; }", "if !user_span(buf, dest, count, true) { return -22; }"),
         ("random-size", "size > 16 || flags > 1 { return -22;", "size > 16 || flags > 1 { return -1;"),
-        ("random-flags", " || flags > 1", " || flags > 2"),
+        ("random-flags", "size > 16 || flags > 1", "size > 16 || flags > 2"),
         ("random-result", "bytes, 8, seeds[1]", "bytes, 8, 0"),
         ("random-short", "bytes[0..size as i64]", "bytes[0..(((size as i64)+7) & ~7)]"),
         ("random-out", "size as i64]) != 0 { return -14;", "size as i64]) != 0 { return 0;"),
-        ("rseq", "result = -38;\n    }", "result = 0;\n    }"),
+        ("rseq", "result = register_seq(buf,a,b,c,d);", "result = 0;"),
         ("protect-align", "address % PAGE != 0 || ", ""),
         ("protect-empty", "length == 0 || prot", "prot"),
         ("protect-bits", " || prot > 7", ""),

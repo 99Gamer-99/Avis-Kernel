@@ -1,6 +1,6 @@
 # Avis Çekirdeği Yol Haritası
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 
@@ -108,14 +108,14 @@ her paket için ölçülen sonucu verir.
 | 3 · Geniş Linux uyumu | Paket 1–6. Dosya okuma, 16 MiB özel eşleme, diskten statik execve, iki eşzamanlı istek ve dinamik fork/execve | Profillerin birlikte çalışması, genel TCP ve dağıtım programları |
 | 4 · AppImage | Paket 8. Kullanıcı alanında kendi Type 2 örneklerimiz, zlib ve XZ | Genel SquashFS, FUSE ve üçüncü taraf programları |
 | 5 · Seçili Windows programları | [Sabit tabanlı PE32+](CONSOLE.md) ve üç KERNEL32 işleviyle bir konsol örneği | Başka DLL'ler, adres düzeltmeleri ve bağımsız Windows programları |
-| 6 · Ölçek ve gerçek donanım | Paket 7. QEMU'da VGA, PS/2, IDE ve BIOS ISO. [İki işlemciyle sayfa sayımı](../arch/x86_64/duo.S) | Gerçek aygıtlar, çok işlemcili zamanlayıcı, DMA/IOMMU ve imzalı açılış |
+| 6 · Ölçek ve gerçek donanım | Paket 7. QEMU'da VGA, PS/2, IDE ve BIOS ISO. [İki işlemcide eşzamanlı kullanıcı kodu](../tests/cpu_work.py) ve [iş parçacığı zamanlaması](../tests/multi_lane.py) | Gerçek aygıtlar, ikiden çok işlemci, DMA/IOMMU ve imzalı açılış |
 
 Bu katkılar ilgili aşamanın tamamlandığını göstermez.
 
 ## Bekleyen güvenlik işleri
 
-[Durum tablosu](SECURITY.md) ile [test rehberi](TESTING.md) tek işlemcili
-QEMU profillerini kapsar. Kimlik, dosya izinleri, yol sınırları, salt
+[Durum tablosu](SECURITY.md) ile [test rehberi](TESTING.md) bir ve iki
+sanal işlemcili QEMU profillerini kapsar. Kimlik, dosya izinleri, yol sınırları, salt
 okunur ortam ve kaynak kotaları için kabul ve ret deneyleri vardır.
 SMEP ve SMAP açılışta zorunludur. Çekirdek adresini değiştiren imaj
 `build/avis-aslr` dosyasıdır. Bu deneyler genel Linux uyumu veya

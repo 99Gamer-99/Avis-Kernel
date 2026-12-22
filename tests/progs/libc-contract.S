@@ -80,8 +80,14 @@ _start:
     probe 24, 273, area, 24, 0, 0, 0
     probe 25, 273, area, 23, 0, 0, -22
     probe 26, 273, area+8170, 24, 0, 0, -14
-    probe 27, 267, -100, path, area, 10, -2
-    cmpq $area+8, area
+    movb $123,area+10
+    probe 27, 267, -100, path, area, 10, 10
+    movabs $0x6f632d6362696c2f,%rax
+    cmp %rax,area
+    jne fail
+    cmpw $0x746e,area+8
+    jne fail
+    cmpb $123,area+10
     jne fail
     probe 28, 267, -100, path, path, 10, -14
     probe 29, 267, -100, 0x100000, area, 10, -14
@@ -103,8 +109,9 @@ _start:
     je fail
     # Last writable byte, before any brk growth. No eighth byte is available.
     probe 67, 318, area+8191, 1, 0, 0, 1
-    probe 39, 334, area, 31, 0, 0x53053053, -38
-    probe 40, 334, area, 32, 0, 0x53053053, -38
+    probe 39, 334, area, 31, 0, 0x53053053, -22
+    probe 40, 334, area, 32, 0, 0x53053053, 0
+    probe 67, 334, area, 32, 1, 0x53053053, 0
     probe 41, 10, area+1, 4096, 1, 0, -22
     probe 42, 10, area, 4096, 7, 0, -1
     probe 43, 10, 0x100000, 4096, 1, 0, -1

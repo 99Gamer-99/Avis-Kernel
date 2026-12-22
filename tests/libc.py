@@ -164,8 +164,8 @@ end
             require(group[13][1:4] == (self.ro, self.end-self.ro, 1), "RELRO request")
             require(group[-2][1] == 1 and group[-2][3] == 8 and group[-1][1] == self.status,
                     "stdout fd, length or exit_group")
-            require(values == [self.heap, group[1][1], 0, 1, 0, -38, 16, 0, 8, -2,
-                               group[1][1], group[11][1], group[12][1], 0, 0, -38, 8], "libc results")
+            require(values == [self.heap, group[1][1], 0, 1, 0, 0, 16, 0, 8, len("/hello-libc"),
+                               group[1][1], group[11][1], group[12][1], 0, 0, -25, 8], "libc results")
             if slot == 0:
                 for c, v in zip(group, values+["exit"], strict=True):
                     print("Avis trace", *c[:7], "=>", v)

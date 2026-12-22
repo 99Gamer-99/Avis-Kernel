@@ -66,13 +66,13 @@ def check_fds(trace,serial,fd):
                 sum(int(n) for f,n in writes)==len(payload),repr((fd,writes,payload[:90])))
 
 
-def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu=boot.CPU,ram=128,relocate=None):
+def run(qemu,kernel,files,cmdline,extra=(),action=None,shift=5,screen=None,fd=None,observe=None,cpu=boot.CPU,ram=128,relocate=None,cpus=1):
     sym=apps.read_symbols(kernel)
     with TemporaryDirectory(dir='build') as tmp:
         tmp=Path(tmp).resolve()
         log=tmp/'serial'
-        cmd=[qemu,'-machine','pc-i440fx-11.1,accel=tcg','-cpu',cpu,'-smp','1',
-             '-icount',f'shift={shift}','-m',f'{ram}M','-nodefaults','-display','none',
+        cmd=[qemu,'-machine','pc-i440fx-11.1,accel=tcg','-cpu',cpu,'-smp',str(cpus),
+             *([] if shift is None else ['-icount',f'shift={shift}']),'-m',f'{ram}M','-nodefaults','-display','none',
              '-no-reboot','-serial',f'file:{log}','-qmp','stdio']
         if kernel and files:
             cmd+=['-kernel',kernel,'-initrd',','.join(map(str,files)),'-append',cmdline]

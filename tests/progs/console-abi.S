@@ -67,7 +67,10 @@ _start:
     expect 5,79,buf,2,0,2
     cmpw $47,buf
     jne finish
-    expect 6,228,0,buf,0,-22
+    expect 6,228,2,buf,0,-22
+    expect 98,228,0,buf,0,0
+    cmpq $946684800,buf
+    jb finish
     expect 7,228,1,0,0,-14
     expect 8,228,1,buf,0,0
     cmpq $1000000000,buf+8

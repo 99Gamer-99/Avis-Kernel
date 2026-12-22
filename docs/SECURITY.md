@@ -1,6 +1,6 @@
 # Avis güvenlik durumu
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 Kanıtlar [statik](../tests/libc.py), [PIE](../tests/dynamic.py) ve alttaki sınırlı test profillerine aittir.
@@ -72,7 +72,6 @@ bellek ve hata yalıtımıyla sınırlıdır. Yeni [süreç profili](../tests/pr
 4, 7, 27, 31 ve 41 için [işlem sınıfları](../src/terminal.goose) ve
 [çocuk süreçte ret](../tests/progs/console-child.S) sınanır. Bunlar
 tüm programlara zorunlu bir yetki politikası veya ağ adresi filtresi sağlamaz.
-25 için [eşzamanlı sayım](../arch/x86_64/duo.S) yalnız açılışta yapılır.
 29 için [dar PE32+ doğrulaması](../src/windows.goose) dört yükleme reddini ve
 [40 ek biçim denemesini](../tests/pe_format.goose) kapsar. Genel PE
 yüklemesi desteklenmez. 44 için [çevrimdışı kurtarma](DISK_TOOLS.md#sistem-imajını-kurtarma)
@@ -129,7 +128,7 @@ hatasını, izinli sayaç okumasını ve AC temizliğini sınar.
 [dinamik konuğun](../tests/library.py) her iki imajdaki deneyleri
 gerçek kullanıcı kipi yorumlayıcısını, özel RX eşlemelerini ve izin
 yükseltme reddini kapsar. Yerel kitaplıkların içeriğine güvenilir.
-İmza doğrulaması, sinyal teslimi ve iş parçacığı kapsam dışındadır.
+Bu kitaplık deneyinde imza doğrulaması, sinyal teslimi ve iş parçacığı sınanmaz.
 
 **23. Kaynak sınırları** tek işlemcili QEMU profilinde geçerlidir.
 Sırayla iki program çalıştırılabilir. Statik ELF başına 16 MiB, 4096 yük
@@ -153,7 +152,51 @@ Sektör başına yenilenen sorgu bütçesi artık 4 KiB'a kadar ortak tutulur.
 Bu deney QEMU'daki yazma ve zaman aşımı testlerinin yerini almaz.
 Kesintide geri alma ve adil paylaşım bu maddenin kapsamı dışındadır.
 
-**Kısmen** satırlarının sınırları aşağıdadır.
+### İş parçacıkları ve ortak veriler
+
+**24 ve 25.** [İki sanal işlemci](../arch/x86_64/duo.S) aynı sürecin
+kullanıcı kodunu [eşzamanlı yürütür](../tests/cpu_work.py). Sistem çağrısı
+işlenmeden önce ikinci işlemci kullanıcı adres alanından çıkar ve kaydettiği
+bağlamı ilk işlemciye devreder. Görev tablosu, tanıtıcılar ve sayfa eşlemeleri
+yalnız ilk işlemcide değişir. [Geri dönüş testi](../tests/parallel_guards.py)
+işlemci, sinyal ve kesinti durumunu sınar. Ayrı çekirdeklerde eşzamanlı
+sistem çağrısı çalıştırmak ve genel kilit güvenliği bu deneyin kapsamı
+dışındadır. 25. madde açıktır.
+
+- [Yerleşik görev kuyruğunda](../src/scheduler.goose) yalnız `try_pause(s)`
+  başarılıysa kuyruk değiştirilebilir. Başarısız çağrı mevcut duraklatmayı
+  devralmaz. Başarılı çağrıdan sonra her çıkış yolunda bir kez `resume_queue(s)`
+  çağrılır. [Kuyruk deneyi](../tests.goose) iç içe duraklatmanın reddini,
+  duraklatılmışken seçimin değişmediğini ve devam edince sıranın ilerlediğini
+  sınar. Bu arayüz atomik kilit sağlamaz.
+- Kullanıcı iş parçacıkları için [sistem çağrısı](../arch/x86_64/application.S)
+  işlenirken [zamanlayıcı kesmesi](../arch/x86_64/interrupts.S) sayacı artırır
+  ve bekleyen işi işaretler. Zamanlayıcı bu sırada yeniden Goose koduna girmez.
+  `avis_app_event` döndükten sonra bekleyen sıra değişimi değerlendirilir.
+  `make boot-test` ve [süreç deneyi](../tests/rotation.py) ertelemeyi sınar.
+- [İş parçacığı deneyi](../tests/thread_group.py) ana iş parçacığına bir eş
+  ekler. [Hatalı yığın, kimlik adresi ve yerel depolama](../tests/progs/thread-abi.S)
+  reddedilir. Aynı yığını tekrar kullanma veya boş görev yuvası kalmaması
+  `EAGAIN` döndürür. [Grup deneyi](../tests/multi_lane.py) 15 yardımcıyı,
+  [bekleme deneyi](../tests/thread_time.py) zaman aşımını, uyandırmayı ve
+  canlı grupla fork, wait4 ve execve çağrılarını sınar. Durum değişiklikleri
+  [iki işlemcinin buluşmasından](../arch/x86_64/duo.S) sonra ilk işlemciye aittir. [glibc deneyi](../tests/progs/linux-pthread.c)
+  32 kez oluşturma ve katılmayı, ortak veriyi ve ayrı yerel değerleri sınar.
+- 22 Aralık 2026'da QEMU'da normal ve adresleri rastgele yerleşen çekirdeklerde
+  `thread-abi` için 16, 128, 8192 ve 32768 MiB ile üç zamanlama ayarı
+  (`-icount shift=1`, `shift=3` ve `shift=5`) denendi. Her birleşimde ikişer çalıştırma
+  ve her çalıştırmada 32 çevrim tamamlandı. [Konuk denetimi](../tests/guest.py)
+  çıkışta ayrılmış sayfa veya açık geçici eşleme bulmadı.
+- Ek ölçümde `thread-group` için tek görev yuvasında `clone` reddedildi
+  (`EAGAIN`), iki yuvada başarılı oldu. Bu iki durum, `thread-abi`,
+  [maske devri](../tests/mask_fork.py) ve [başlangıç](../tests/linux_startup.py)
+  tek işlemciyle hem normal hem ASLR imajında çalıştırıldı. Her deneyde ikinci program
+  kapandıktan sonra QEMU üzerinden incelenen 20 alan sıfırdı. Bunlar arasında
+  [iş parçacığı ve bekleme kayıtları](../src/process.goose), sinyal maskeleri,
+  bekleyen sinyaller ve [çerçeve sayısı](../src/application.goose) vardı.
+  Bu ölçüm tüm çekirdek belleğinin silindiğini göstermez.
+
+### Kısmen uygulanan önlemlerin sınırları
 
 - 5 ve 38. Kısıtlı kapılar, kapalı kesmeler ve sabit PIC/PIT ile COM1
   sınandı. [PS/2 ve VGA](../tests/hardware.py) yalnız QEMU'da sınandı.

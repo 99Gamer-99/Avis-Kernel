@@ -12,7 +12,7 @@ Hazır kalıbı aldıysanız arşivdeki orijinali saklayıp boş bir klasörde b
 umask 077
 cp -n avis-login.img oturum.img
 qemu-system-x86_64 -machine pc-i440fx-11.1,accel=tcg -cpu qemu64,+rdrand,+smep,+smap \
-  -m 128M -smp 1 -nodefaults -display none -no-reboot -vga std \
+  -m 128M -smp 2 -nodefaults -display none -no-reboot -vga std \
   -netdev user,id=avis \
   -device virtio-net-pci,disable-modern=on,addr=0x5,mac=52:54:00:12:34:56,romfile=,netdev=avis,rx_queue_size=256,tx_queue_size=256 \
   -serial mon:stdio -boot c -drive if=ide,index=0,format=raw,file=oturum.img

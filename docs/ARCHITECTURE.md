@@ -1,13 +1,23 @@
 # Avis x86-64 mimarisi
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 
 [Metin konsolunun mimarisi](CONSOLE.md) süreç izinlerini, komut başına
 zaman hesabını ve standart tanıtıcıları açıklar. Aynı belgede sabit tabanlı
-PE32+ profili ve yalnız açılış sayımı için ikinci işlemci kullanan ayrı
-imaj anlatılır. Zamanlayıcı tek işlemcilidir.
+PE32+ profili ile bir ve iki sanal işlemcili çalışma anlatılır.
+
+[İkinci işlemci](../arch/x86_64/duo.S) kendi kesme yığınını, görev durumu
+tablosunu ve kayan nokta durumunu kullanır. İlk işlemci aynı sürecin hazır
+bir iş parçacığını seçer. Bağlam tam yazıldıktan sonra adresi atomik
+`xchg` ile yayımlar ve işlemciler arası kesme gönderir. İkinci işlemci yalnız
+kullanıcı kodu yürütür. Sistem çağrısı, hata veya durdurma kesmesinde
+çekirdek sayfa tablosuna geçer, bağlamı kaydeder ve yuvayı bırakır.
+İlk işlemci ancak bundan sonra eşlemeleri, tanıtıcıları ve görevleri
+değiştirir. Bekleyen çağrı kayıtlı yazmaçlarla bir kez işlenir.
+[Ölçüm](../tests/cpu_work.py) her iki işlemcinin de kullanıcı kipinde ilerlemesini gerektirir.
+Bu profil QEMU PC üzerinde xAPIC kimlikleri 0 ve 1 ile sınırlıdır.
 
 Aşama 1 tek işlemcide üç ayrı görev çifti kullanır. İki Goose görevi sırayı
 gönüllü devreder. İki çekirdek döngüsünü zamanlayıcı keser. Son çift sekiz kez
@@ -465,15 +475,17 @@ izniyle denetlenir. Aşağıdaki davranışlar bu tek süreç profiliyle sınır
 | 10 `mprotect` | Hizalı başlangıç, pozitif boy, tam aralık ön denetimi. Okuma kalır, yalnız W veya X kaldırılabilir. W+X, çekirdek alanı ve yetki artışı EPERM. CR3 dönüşte yenilenir |
 | 12 `brk` | Son yükün bitiminden sonraki ilk hizalı adres tabandır. Sıfır, sınır dışı veya ayırma hatasında eski son döner. En çok 64 sayfa (gözlenen 34’ün üst ikinin kuvveti), başlık alanına girmez. Yeni sayfalar sıfır ve NX. Küçülmede tam sayfalar kaldırılıp silinir ve ikinci iade reddedilir. Koruma ilk eşlenmemiş sayfada başlar |
 | 158 `arch_prctl` | SET_FS için kullanıcı aralığı ve eşleme şarttır. GET_FS sekiz bayt yazar. Diğer kodlar EINVAL |
-| 218 `set_tid_address` | Yazılabilir dört bayt, tek görev kimliği 1 |
-| 35 `nanosleep`, 230 `clock_nanosleep` | Göreli bekleme. Saat kimliği 0 veya 1, bayrak 0. En küçük adım 10 ms. Aile bütçesi tükenirse EAGAIN |
+| 218 `set_tid_address` | Yazılabilir dört bayt, çağıran iş parçacığının kimliği |
+| 35 `nanosleep`, 230 `clock_nanosleep` | Göreli bekleme ve `clock_nanosleep` ile mutlak son tarih. Saat kimliği 0 veya 1, bayrak 0 veya 1. En küçük adım 10 ms. Aile bütçesi tükenirse EAGAIN |
 | 72 `fcntl` | AVFS'de F_GETFD, F_SETFD, F_GETFL, F_DUPFD ve F_DUPFD_CLOEXEC. Standart akışlarda yalnız iki sorgu desteklenir |
-| 89 `readlink`, 267 `readlinkat` | AVFS'de son bağlantının içeriğini sonlandırıcı eklemeden verir. `/proc/self/exe` için procfs yoktur |
-| 204 `sched_getaffinity` | Çağıran görev için sekiz baytlık CPU 0 maskesi döner. Diğer görevler desteklenmez |
-| 273 `set_robust_list` | 24 bayt okunabilir başlık kaydı. TID ve liste adresleri çıkışta unutulur. Futex işlemi yok |
+| 89 `readlink`, 267 `readlinkat` | AVFS'de son bağlantının içeriğini sonlandırıcı eklemeden verir. `/proc/self/exe` adlandırılmış modülün dosya adını kök altında, execve sonrasında çözülen konuk yolunu verir. Sınır 128 bayttır. Adsız tampon için ENOENT |
+| 204 `sched_getaffinity` | Çağıranın grubunda sekiz baytlık maske döner. Tek işlemcide 1, iki işlemcide 3 |
+| 273 `set_robust_list` | 24 bayt okunabilir başlık kaydı. TID ve liste adresleri çıkışta unutulur. Sahipsiz kilit listesini dolaşmaz |
 | 302 `prlimit64` | PID 0 veya 1, değişiklik yok. STACK dinamik konsol uygulamasında 327680, diğerlerinde 65536. NOFILE değeri dosya sistemi varsa veya tavan düşürülmüşse `fd_ceiling`, aksi halde 3. İki sınır aynı, yazılabilir 16 bayt gerekir |
 | 318 `getrandom` | 0..16 bayt, bayrak 0 veya 1. RDRAND hatasında kullanıcı tamponuna yazmadan EAGAIN, geçersiz uzunluk veya bayrakta EINVAL, yazılamayan alanda EFAULT |
-| 334 `rseq` ve 16 `ioctl` | ENOSYS, glibc çalışmaya devam eder |
+| 334 `rseq`, 309 `getcpu` | İş parçacığına özel 32 baytlık kayıt ve silme. Kesinti veya taşıma sırasında geçerli imzalı iptal adresine dönüş. Sistem çağrıları CPU 0 üzerinde işlenir |
+| 16 `ioctl` | Konsolda TCGETS, TCGETS2 ve TIOCGWINSZ. Ham seri hatta terminal sorguları ENOTTY verir |
+| 202 `futex` | Süreç içi WAIT, WAKE ve bit maskeli çeşitleri. Süre dolarsa yalnız bekleyenin dönüş değeri ETIMEDOUT olur |
 
 Çağrı sırasında kesmeler ancak tam çerçeve ve `goose_active` hazır olunca
 açılır. IRQ0 sayacı artırır, PIC’e bildirim gönderir ve tek bekleme bitini
@@ -529,8 +541,8 @@ bir kez kopyalar. Sırayla flags, mode ve resolve alanları 64 bittir.
 Kısa yapı EINVAL, uzun yapı E2BIG, erişilemeyen herhangi bir bayt EFAULT
 verir. O_CREAT yokken kip sıfır olmalıdır. Yalnız 0000–0777 kabul edilir.
 [Ortak çözümleyici](../src/files.goose) dizinin numarasını saklar ve
-dosya oluştururken üst dizini aynı kuralla yeniden çözer. Tek işlemci
-çağrı ortasında başka bir sürece geçmez.
+dosya oluştururken üst dizini aynı kuralla yeniden çözer. Bu işlem boyunca
+ikinci işlemci kullanıcı kodu yürütmez ve ilk işlemci süreç değiştirmez.
 
 | resolve alanı | Davranış |
 | --- | --- |
@@ -642,13 +654,13 @@ Yeniden açılan dosya yeni bir konumla başlar. Ek üç yuva
 ve bir AD02 kopyasının sığdığı süreç deposu 19 × 36.864 + 289 × 512
 yani 848.384 bayttır. Alan açılışta BSS içinde tutulmaz. Her uygulama
 ailesi için RAM’den 208 sayfa ayrılır, son çıkışta silinir ve iade edilir. Bu düzen sayfa
-sahipliğini tek işlemciyle ve dinamik çekirdek yığını olmadan takip eder.
+sahipliğini ilk işlemcide ve dinamik çekirdek yığını olmadan takip eder.
 
 | Çağrı | Uygulanan alt küme |
 | --- | --- |
-| 14 rt_sigprocmask | 8 bayt maske. Sinyal teslimi yok |
+| 13 rt_sigaction, 14 rt_sigprocmask, 15 rt_sigreturn | 8 bayt maske, gruba ortak işleyiciler. İş parçacığı başına tek etkin işleyici. Dönüş durumu çekirdekte saklanır |
 | 39 getpid, 110 getppid | Yuva + 1 ve ebeveyn PID |
-| 56 clone, 57 fork | SIGCHLD veya 0x1200011, ayrı sayfaların tam kopyası, çocukta RAX 0. Yeni yığın, CLONE_VM ve CLONE_THREAD reddedilir |
+| 56 clone, 57 fork | SIGCHLD veya 0x1200011, ayrı sayfaların tam kopyası, çocukta RAX 0. CLONE_VM, FS, FILES, SIGHAND ve THREAD birlikte verilirse ayrı yığınlı iş parçacığı açılır. fork çocuğunda yalnız çağıran kalır |
 | 59 execve | AVFS tür 5 veya diskte ya da RAM'de yürütme izinli dosya. Her vektör en çok 16 girdi, dizgiler toplam 2048 bayt |
 | 61 wait4 | Kendi çocuğu veya −1, 0 veya WNOHANG, rusage boş. Normal kod üst baytta, UD alt baytta 4, diğer kullanıcı hatası 11 |
 | 60 exit, 231 exit_group | Çocukta sonuç bırakılır. Kök önce çıkarsa kalan çocukları çekirdek devralır |

@@ -1,6 +1,6 @@
 # Avis uyumluluk defteri
 
-Avis tek işlemcili x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
+Avis x86-64 QEMU’da `hello-static` ve statik glibc ile bağlanan
 `hello-libc` örneklerini çalıştırır. Aşama 3’e giriş yalnız bu ikinci örneği kapsar.
 Windows hedefi seçili programlar, tüm Windows değil.
 Her sonuç belirtilen sürüm ve argümanlarla sınırlıdır.
@@ -13,12 +13,16 @@ aynı uygulama sürümlerini yeniden sınayın.
 
 | Uygulama | Sürüm | Grup | Durum | Eksik işlev | Kanıt |
 | --- | --- | --- | --- | --- | --- |
+| linux-pthread | glibc 2.44 | dinamik ELF | çalışıyor | Bu örnek bir ana, bir yardımcı iş parçacığı ve 64 KiB yığınla sınırlı | [32 oluşturma ve bekleme](../tests/progs/linux-pthread.c) |
+| seq | GNU coreutils 9.12 | dinamik ELF | kısmen | `3` ile üç satır, `bad` ile hata çıkışı 1 | [İki AVFS yüklemesi](../tests/linux_tools.py) |
+| printf | GNU coreutils 9.12 | dinamik ELF | kısmen | `OK` ve geçersiz `%` biçimi, çıkışlar 0 ve 1 | [Linux karşılaştırması](../tests/linux_tools.py) |
+| env | GNU coreutils 9.12 | dinamik ELF | kısmen | `--version` ve `--ignore-signal=INVALID`, çıkışlar 0 ve 125 | [Linux karşılaştırması](../tests/linux_tools.py) |
 | avis-sh | 1 | konsol | çalışıyor | Sabit kök, satır başına 255 ASCII karakter | [ISO, AVFS ve AD03](CONSOLE.md) |
 | echo, uname, pwd, printf, basename, dirname, true, false, id, cat | GNU coreutils 9.12 | dinamik ELF | kısmen | Yalnız listelenen argümanlar ve dosyalar | [Çıktı ve çıkış kodları](../tests/console.mk) |
 | whoami, id, uname, wc, cat, head, tail, od, stat, test, sort, readlink, realpath, du, cut, nproc, sleep, echo | GNU coreutils 9.12 | dinamik ELF | kısmen | Salt okunur deneme dosyaları, yapay hesap, CPU 0 ve göreli bekleme | [21 komut](../tests/tools_text.goose) |
 | merhaba.exe | 1 | PE32+ | çalışıyor | Sabit taban ve üç içe aktarım | [Program](../tests/progs/console-win.S) · [Sınırlar](CONSOLE.md) |
 | hello-static | 1 | konsol | çalışıyor | Bu örnekte yok | [Linux ve Avis karşılaştırması](../tests/apps.py) · [Sürüm ve iki koşu](TESTING.md) |
-| hello-libc | 1 | konsol | çalışıyor | Bu örnekte yok. `rseq` ve `ioctl` için ENOSYS, `/proc/self/exe` için ENOENT ile devam eder | [İki sistem ve iki yükleme](../tests/libc.py) · [Derleme](TESTING.md) |
+| hello-libc | 1 | konsol | çalışıyor | `rseq` kaydı başarılı, ham seri uçta ENOTTY ve `/proc/self/exe` karşılığı `/hello-libc` | [İki sistem ve iki yükleme](../tests/libc.py) · [Derleme](TESTING.md) |
 
 [Kaynak](../tests/progs/hello-static.S) doğrudan `write` ve `exit` kullanır.
 Her iki sistemde de çıktı `4d657268616261`, çıkış sırasıyla 0 ve 42’dir.
@@ -87,11 +91,19 @@ Bu sonuç genel libc, dinamik ELF, AppImage veya PE desteği göstermez.
 | paths | 1 | dosya | çalışıyor | openat2 v0, BENEATH, IN_ROOT, NO_SYMLINKS ve O_NOFOLLOW | [Dizin sınırları](../tests/paths.py) |
 
 Tüm satırların kapsamı [çalışma durumunda](IMPLEMENTATION_STATUS.md)
-belirtilen tek işlemcili QEMU profilidir. Konuk doğrudan ana sistemin dosya
+belirtilen bir veya iki sanal işlemcili QEMU profilidir. Konuk doğrudan ana sistemin dosya
 sistemine veya ağ kartına erişmez.
 
-Paylaşılan yazılabilir eşleme, MAP_HUGETLB, MAP_LOCKED, CLONE_VM ve
-CLONE_THREAD desteklenmez. Dinamik profil gerçek ld.so ile hem açılışta hem
+Paylaşılan yazılabilir eşleme, MAP_HUGETLB ve MAP_LOCKED desteklenmez.
+[İş parçacığı deneyi](../tests/thread_group.py) tek işlemcide ana görev ve bir
+çalışanı kapsar. CLONE_VM ve CLONE_THREAD ile birlikte FS, FILES, SIGHAND,
+SETTLS ve ebeveyn ile çocuk TID bayrakları kullanıldı. [Grup deneyi](../tests/multi_lane.py) aynı süreçte dört glibc yardımcısını
+ve ayrı bir Assembly programıyla 15 yardımcıyı sınar. [Çağrı sınırları](TESTING.md#iş-parçacığı-sınırları)
+her iki işlemci düzeninde de geçerlidir. Dinamik profil gerçek ld.so ile hem açılışta hem
 AVFS üzerinden execve sırasında kurulur. Adres çeşitlendirmesi ana PIE ve
-yorumlayıcıyla sınırlıdır. Genel sinyal iletimi ve FUSE yoktur. Dinamik testte rseq ile ioctl için ENOSYS görüldü.
+yorumlayıcıyla sınırlıdır. [Sinyal deneyi](../tests/progs/linux-startup.S)
+kendi sürecine gönderilen SIGTERM için yok saymayı, bekletmeyi ve varsayılan
+sonlandırmayı kapsar. [SIGUSR1 işleyicisi](../tests/progs/signal-handler.S) kullanıcı kipinde
+çalışır ve `rt_sigreturn` ile döner. Genel FUSE desteği yoktur.
+`rseq` iş parçacığına özeldir. Ham seri çıkışta `TCGETS2` ENOTTY verir.
 [Çağrı karşılaştırması](TESTING.md) geri dönüşleri ve kullanılan programları verir.
